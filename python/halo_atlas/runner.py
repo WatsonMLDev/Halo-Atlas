@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import json
 from pathlib import Path
 import re
+import select
 import shutil
+import socket
 import struct
 import subprocess
 import tempfile
@@ -24,6 +27,10 @@ FRAME_RGB888_BYTES = FRAME_WIDTH * FRAME_HEIGHT * 3
 def default_runner_path() -> Path:
     repo_root = Path(__file__).resolve().parent.parent.parent
     return repo_root / "build" / "pebble-runner"
+
+
+def default_companion_script() -> Path:
+    return Path(__file__).resolve().parent / "pebblekit_js.mjs"
 
 
 def _read_exact(stream, n: int) -> bytes | None:
@@ -47,6 +54,103 @@ class RunnerOptions:
     trace: bool = False
     persist_path: Path | None = None
     persist_dir: Path | None = None
+    no_js: bool = False
+    pebble_port: int | None = None
+    lat: float | None = None
+    lon: float | None = None
+    config: str | None = None
+    configure: bool = False
+    no_browser: bool = False
+
+
+def _resolve_config_payload(config: str | None) -> str | None:
+    if config is None:
+        return None
+    p = Path(config)
+    if p.is_file():
+        return p.read_text(encoding="utf-8")
+    return config
+
+
+class _TcpProtocolBridge:
+    """Exposes a 127.0.0.1:<port> TCP listener bridged to pebble-runner's socketpair end."""
+
+    def __init__(self, port: int, runner_peer_sock: socket.socket) -> None:
+        self._peer = runner_peer_sock
+        self._stop = threading.Event()
+        self._server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._server.bind(("127.0.0.1", port))
+        self._server.listen(1)
+        self._server.settimeout(0.1)
+        self.bound_port: int = self._server.getsockname()[1]
+        self._thread = threading.Thread(target=self._serve, daemon=True, name="halo-pebble-port")
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def _serve(self) -> None:
+        try:
+            while not self._stop.is_set():
+                try:
+                    client, _ = self._server.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                with client:
+                    client.setblocking(False)
+                    self._peer.setblocking(False)
+                    while not self._stop.is_set():
+                        try:
+                            readable, _, _ = select.select([client, self._peer], [], [], 0.05)
+                        except (OSError, ValueError):
+                            break
+                        if not readable:
+                            continue
+                        if client in readable:
+                            try:
+                                data = client.recv(4096)
+                            except OSError:
+                                break
+                            if not data:
+                                break
+                            try:
+                                self._peer.sendall(data)
+                            except OSError:
+                                return
+                        if self._peer in readable:
+                            try:
+                                data = self._peer.recv(4096)
+                            except OSError:
+                                return
+                            if not data:
+                                return
+                            try:
+                                client.sendall(data)
+                            except OSError:
+                                break
+        finally:
+            try:
+                self._server.close()
+            except OSError:
+                pass
+            try:
+                self._peer.close()
+            except OSError:
+                pass
+
+    def close(self) -> None:
+        self._stop.set()
+        try:
+            self._server.close()
+        except OSError:
+            pass
+        try:
+            self._peer.close()
+        except OSError:
+            pass
+        self._thread.join(timeout=2.0)
 
 
 def _derive_persist_file(persist_dir: Path, app_uuid: str | None, input_path: Path) -> Path:
@@ -79,15 +183,30 @@ class PebbleRunnerSession:
         options: RunnerOptions | None = None,
         runner_bin: str | Path | None = None,
         stop_event: threading.Event | None = None,
+        on_open_url: Callable[[str], None] | None = None,
     ) -> None:
         self._input_path = Path(pbw_or_bin)
         self._on_frame = on_frame
         self._options = options or RunnerOptions()
         self._runner_bin = Path(runner_bin) if runner_bin is not None else default_runner_path()
         self._stop_event = stop_event or threading.Event()
+        self._on_open_url = on_open_url
         self._proc: subprocess.Popen[bytes] | None = None
+        self._companion_proc: subprocess.Popen[bytes] | None = None
         self._pending_input: list[bytes] = []
         self._lock = threading.Lock()
+
+    def trigger_configure(self) -> None:
+        """Fire PebbleKit JS 'showConfiguration' on the running companion (if active)."""
+        with self._lock:
+            comp = self._companion_proc
+            if comp is None or comp.poll() is not None or comp.stdin is None or comp.stdin.closed:
+                return
+            try:
+                comp.stdin.write(b'{"type":"showConfiguration"}\n')
+                comp.stdin.flush()
+            except OSError:
+                pass
 
     def send_input(self, data: bytes) -> None:
         """Forward a single-byte or line-delimited input command to the running ARM process."""
@@ -139,10 +258,14 @@ class PebbleRunnerSession:
         with tempfile.TemporaryDirectory(prefix="halo_atlas_pbw_") as tmp_dir:
             res_path: Path | None = None
             app_uuid: str | None = None
+            js_source: str | None = None
+            app_keys: dict[str, int] = {}
             if self._input_path.suffix.lower() == ".pbw":
                 unpacked = unpack_pbw(self._input_path, preferred_platform=opts.platform)
                 platform = unpacked.platform
                 app_uuid = unpacked.uuid
+                js_source = unpacked.js_source
+                app_keys = unpacked.app_keys
                 bin_path = Path(tmp_dir) / "pebble-app.bin"
                 bin_path.write_bytes(unpacked.app_bin)
                 if unpacked.resources_pbpack is not None:
@@ -159,6 +282,91 @@ class PebbleRunnerSession:
             elif opts.persist_dir is not None:
                 persist_file = _derive_persist_file(Path(opts.persist_dir), app_uuid, self._input_path)
 
+            storage_file: Path | None = (
+                persist_file.with_suffix(".localStorage.json") if persist_file is not None else None
+            )
+
+            stderr_chunks: list[bytes] = []
+            runner_sock: socket.socket | None = None
+            tcp_bridge: _TcpProtocolBridge | None = None
+            companion_proc: subprocess.Popen[bytes] | None = None
+            companion_threads: list[threading.Thread] = []
+
+            if opts.pebble_port is not None:
+                bridge_sock, runner_sock = socket.socketpair()
+                tcp_bridge = _TcpProtocolBridge(opts.pebble_port, bridge_sock)
+                tcp_bridge.start()
+            elif js_source is not None and not opts.no_js:
+                node_bin = shutil.which("node")
+                if node_bin is None:
+                    raise FileNotFoundError(
+                        "node not found on PATH; Node.js is required to run pebble-js-app.js "
+                        "(pass --no-js to disable the built-in PebbleKit JS Companion)"
+                    )
+                companion_script = default_companion_script()
+                js_path = Path(tmp_dir) / "pebble-js-app.js"
+                js_path.write_text(js_source, encoding="utf-8")
+                meta_path = Path(tmp_dir) / "companion_meta.json"
+                meta_payload = {
+                    "uuid": app_uuid,
+                    "platform": platform,
+                    "appKeys": app_keys,
+                    "storagePath": str(storage_file) if storage_file is not None else None,
+                    "lat": opts.lat,
+                    "lon": opts.lon,
+                    "config": _resolve_config_payload(opts.config),
+                    "configure": bool(opts.configure),
+                    "noBrowser": bool(opts.no_browser),
+                }
+                meta_path.write_text(json.dumps(meta_payload), encoding="utf-8")
+
+                companion_sock, runner_sock = socket.socketpair()
+                try:
+                    companion_proc = subprocess.Popen(
+                        [
+                            node_bin,
+                            str(companion_script),
+                            "--proto-fd",
+                            str(companion_sock.fileno()),
+                            "--js",
+                            str(js_path),
+                            "--meta",
+                            str(meta_path),
+                        ],
+                        pass_fds=(companion_sock.fileno(),),
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                    )
+                finally:
+                    companion_sock.close()
+
+                with self._lock:
+                    self._companion_proc = companion_proc
+
+                def _drain_companion_stdout() -> None:
+                    assert companion_proc is not None and companion_proc.stdout is not None
+                    for raw_line in companion_proc.stdout:
+                        line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                        if line.startswith("HALO_ATLAS_OPEN_URL:"):
+                            url = line[len("HALO_ATLAS_OPEN_URL:") :]
+                            if self._on_open_url is not None:
+                                self._on_open_url(url)
+
+                def _drain_companion_stderr() -> None:
+                    assert companion_proc is not None and companion_proc.stderr is not None
+                    while True:
+                        chunk = companion_proc.stderr.read(4096)
+                        if not chunk:
+                            break
+                        stderr_chunks.append(chunk)
+
+                t_out = threading.Thread(target=_drain_companion_stdout, daemon=True)
+                t_err = threading.Thread(target=_drain_companion_stderr, daemon=True)
+                t_out.start()
+                t_err.start()
+                companion_threads.extend([t_out, t_err])
+
             cmd = [
                 qemu,
                 str(self._runner_bin),
@@ -170,6 +378,8 @@ class PebbleRunnerSession:
                 cmd.extend(["--resources", str(res_path)])
             if persist_file is not None:
                 cmd.extend(["--persist", str(persist_file)])
+            if runner_sock is not None:
+                cmd.extend(["--proto-fd", str(runner_sock.fileno())])
             if opts.trace:
                 cmd.append("--trace")
             if opts.time_epoch is not None:
@@ -180,13 +390,18 @@ class PebbleRunnerSession:
                 cmd.extend(["--max-frames", str(int(opts.max_frames))])
             cmd.append(str(bin_path))
 
-            stderr_chunks: list[bytes] = []
-            proc = subprocess.Popen(
-                cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
+            pass_fds = (runner_sock.fileno(),) if runner_sock is not None else ()
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    pass_fds=pass_fds,
+                )
+            finally:
+                if runner_sock is not None:
+                    runner_sock.close()
             with self._lock:
                 self._proc = proc
                 if self._pending_input and proc.stdin is not None and not proc.stdin.closed:
@@ -248,6 +463,28 @@ class PebbleRunnerSession:
                             pass
                 with self._lock:
                     self._proc = None
+                    self._companion_proc = None
+                if companion_proc is not None:
+                    if companion_proc.poll() is None:
+                        try:
+                            companion_proc.wait(timeout=1.5)
+                        except subprocess.TimeoutExpired:
+                            companion_proc.terminate()
+                            try:
+                                companion_proc.wait(timeout=1.5)
+                            except subprocess.TimeoutExpired:
+                                companion_proc.kill()
+                                companion_proc.wait(timeout=1.0)
+                    for t in companion_threads:
+                        t.join(timeout=1.0)
+                    for pipe in (companion_proc.stdin, companion_proc.stdout, companion_proc.stderr):
+                        if pipe is not None and not pipe.closed:
+                            try:
+                                pipe.close()
+                            except OSError:
+                                pass
+                if tcp_bridge is not None:
+                    tcp_bridge.close()
 
             stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace")
             return RunSummary(

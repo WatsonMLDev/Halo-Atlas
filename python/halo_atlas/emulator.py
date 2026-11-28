@@ -46,6 +46,13 @@ def _options_from_lua(opts: Any, *, default_persist_dir: Path | None = None) -> 
     max_frames = _lua_opt(opts, "max_frames", None)
     trace = bool(_lua_opt(opts, "trace", False))
     persist_path = _lua_opt(opts, "persist_path", None)
+    no_js = bool(_lua_opt(opts, "no_js", False))
+    pebble_port = _lua_opt(opts, "pebble_port", None)
+    lat = _lua_opt(opts, "lat", None)
+    lon = _lua_opt(opts, "lon", None)
+    config = _lua_opt(opts, "config", None)
+    configure = bool(_lua_opt(opts, "configure", False))
+    no_browser = bool(_lua_opt(opts, "no_browser", False))
     return RunnerOptions(
         platform=str(platform) if platform is not None else None,
         time_epoch=int(time_epoch) if time_epoch is not None else None,
@@ -54,6 +61,13 @@ def _options_from_lua(opts: Any, *, default_persist_dir: Path | None = None) -> 
         trace=trace,
         persist_path=Path(str(persist_path)) if persist_path is not None else None,
         persist_dir=default_persist_dir if persist_path is None else None,
+        no_js=no_js,
+        pebble_port=int(pebble_port) if pebble_port is not None else None,
+        lat=float(lat) if lat is not None else None,
+        lon=float(lon) if lon is not None else None,
+        config=str(config) if config is not None else None,
+        configure=configure,
+        no_browser=no_browser,
     )
 
 
@@ -62,7 +76,8 @@ def _install_pebble_table(
     *,
     runner_bin: str | Path | None = None,
     on_frame_shown: Callable[[Image.Image], None] | None = None,
-) -> Callable[[], None]:
+    on_open_url: Callable[[str], None] | None = None,
+) -> tuple[Callable[[], None], Callable[[], None]]:
     session_lock = threading.Lock()
     active_session: dict[str, PebbleRunnerSession | None] = {"current": None}
 
@@ -77,6 +92,12 @@ def _install_pebble_table(
             sess = active_session["current"]
         if sess is not None:
             sess.stop()
+
+    def _pebble_configure() -> None:
+        with session_lock:
+            sess = active_session["current"]
+        if sess is not None:
+            sess.trigger_configure()
 
     def _pebble_run(pbw_path: str, opts: Any = None) -> int:
         session_stop = threading.Event()
@@ -96,6 +117,7 @@ def _install_pebble_table(
             options=_options_from_lua(opts, default_persist_dir=persist_dir),
             runner_bin=runner_bin,
             stop_event=session_stop,
+            on_open_url=on_open_url,
         )
         with session_lock:
             active_session["current"] = session
@@ -146,8 +168,9 @@ def _install_pebble_table(
     pebble_tbl = rt.table()
     pebble_tbl.run = _pebble_run
     pebble_tbl.stop = _pebble_stop
+    pebble_tbl.configure = _pebble_configure
     rt.globals().frame.pebble = pebble_tbl
-    return _pebble_stop
+    return _pebble_stop, _pebble_configure
 
 
 def attach_pebble_runtime(
@@ -155,6 +178,7 @@ def attach_pebble_runtime(
     *,
     runner_bin: str | Path | None = None,
     on_frame_shown: Callable[[Image.Image], None] | None = None,
+    on_open_url: Callable[[str], None] | None = None,
 ) -> HaloEmulator:
     """Non-invasively attach `frame.pebble` onto any HaloEmulator, surviving connect()/start()."""
     if getattr(emulator, "_atlas_attached", False):
@@ -166,9 +190,13 @@ def attach_pebble_runtime(
 
     def _wrapped_build() -> None:
         orig_build()
-        stop_holder["stop"] = _install_pebble_table(
-            emulator, runner_bin=runner_bin, on_frame_shown=on_frame_shown
+        stop_fn, _ = _install_pebble_table(
+            emulator,
+            runner_bin=runner_bin,
+            on_frame_shown=on_frame_shown,
+            on_open_url=on_open_url,
         )
+        stop_holder["stop"] = stop_fn
 
     def _wrapped_stop() -> None:
         stop_fn = stop_holder["stop"]
@@ -181,9 +209,13 @@ def attach_pebble_runtime(
     setattr(emulator, "_atlas_attached", True)
 
     if emulator._lua is not None:
-        stop_holder["stop"] = _install_pebble_table(
-            emulator, runner_bin=runner_bin, on_frame_shown=on_frame_shown
+        stop_fn, _ = _install_pebble_table(
+            emulator,
+            runner_bin=runner_bin,
+            on_frame_shown=on_frame_shown,
+            on_open_url=on_open_url,
         )
+        stop_holder["stop"] = stop_fn
     return emulator
 
 
@@ -197,11 +229,14 @@ class AtlasHaloEmulator(HaloEmulator):
         print_handler: Callable[[str], None] | None = print,
         runner_bin: str | Path | None = None,
         on_frame_shown: Callable[[Image.Image], None] | None = None,
+        on_open_url: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(sandbox_dir=sandbox_dir, print_handler=print_handler)
         self._runner_bin = runner_bin
         self._on_frame_shown = on_frame_shown
+        self._on_open_url = on_open_url
         self._pebble_stop: Callable[[], None] | None = None
+        self._pebble_configure: Callable[[], None] | None = None
 
     def load_lua_source(self, filename: str, source: str) -> None:
         """Write a Lua script directly into the emulator's sandbox directory."""
@@ -209,9 +244,17 @@ class AtlasHaloEmulator(HaloEmulator):
 
     def _build_runtime(self) -> None:
         super()._build_runtime()
-        self._pebble_stop = _install_pebble_table(
-            self, runner_bin=self._runner_bin, on_frame_shown=self._on_frame_shown
+        self._pebble_stop, self._pebble_configure = _install_pebble_table(
+            self,
+            runner_bin=self._runner_bin,
+            on_frame_shown=self._on_frame_shown,
+            on_open_url=self._on_open_url,
         )
+
+    def configure_pebble(self) -> None:
+        """Fire PebbleKit JS 'showConfiguration' on the active Watchapp session."""
+        if self._pebble_configure is not None:
+            self._pebble_configure()
 
     def stop_pebble(self) -> None:
         """Stop any active Pebble app session without stopping the HaloEmulator Lua VM."""

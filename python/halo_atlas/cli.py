@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 import threading
 import time
@@ -28,11 +29,20 @@ class _CircularHudRecorderSource:
         return Image.composite(raw, self._bezel, self._mask)
 
 
+def _lua_escape(s: str) -> str:
+    return (
+        s.replace("\\", "\\\\")
+        .replace("'", "\\'")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+    )
+
+
 def _build_lua_launcher(pbw_path: Path, options: RunnerOptions) -> str:
-    escaped = str(pbw_path.resolve()).replace("\\", "\\\\").replace("'", "\\'")
+    escaped = _lua_escape(str(pbw_path.resolve()))
     opts: list[str] = []
     if options.platform is not None:
-        opts.append(f"platform = '{options.platform}'")
+        opts.append(f"platform = '{_lua_escape(options.platform)}'")
     if options.time_epoch is not None:
         opts.append(f"time_epoch = {int(options.time_epoch)}")
     if options.tick_step is not None:
@@ -41,8 +51,72 @@ def _build_lua_launcher(pbw_path: Path, options: RunnerOptions) -> str:
         opts.append(f"max_frames = {int(options.max_frames)}")
     if options.trace:
         opts.append("trace = true")
+    if options.no_js:
+        opts.append("no_js = true")
+    if options.pebble_port is not None:
+        opts.append(f"pebble_port = {int(options.pebble_port)}")
+    if options.lat is not None:
+        opts.append(f"lat = {float(options.lat)!r}")
+    if options.lon is not None:
+        opts.append(f"lon = {float(options.lon)!r}")
+    if options.config is not None:
+        opts.append(f"config = '{_lua_escape(options.config)}'")
+    if options.configure:
+        opts.append("configure = true")
+    if options.no_browser:
+        opts.append("no_browser = true")
     opts_lua = "{ " + ", ".join(opts) + " }"
     return f"frame.pebble.run('{escaped}', {opts_lua})\n"
+
+
+def _atlas_pygame_window(emulator: AtlasHaloEmulator, stop_event: threading.Event) -> None:
+    """Interactive HaloEmulator window with PebbleKit JS 'C' configuration keybinding."""
+    os.environ.setdefault("SDL_VIDEO_WINDOW_POS", "100,100")
+    import pygame
+
+    pygame.display.init()
+    scale = 2
+    win_size = 256 * scale
+    screen = pygame.display.set_mode((win_size, win_size))
+    pygame.display.set_caption("Halo Atlas")
+    clock = pygame.time.Clock()
+
+    key_map = {
+        pygame.K_SPACE: lambda: emulator.inject_button_single(),
+        pygame.K_d: lambda: emulator.inject_button_double(),
+        pygame.K_l: lambda: emulator.inject_button_long(),
+        pygame.K_t: lambda: emulator.inject_imu_tap("single"),
+        pygame.K_2: lambda: emulator.inject_imu_tap("double"),
+        pygame.K_3: lambda: emulator.inject_imu_tap("triple"),
+        pygame.K_c: lambda: emulator.configure_pebble(),
+    }
+
+    overlay = pygame.Surface((win_size, win_size), pygame.SRCALPHA)
+    overlay.fill((40, 40, 40, 210))
+    mask = pygame.Surface((win_size, win_size), pygame.SRCALPHA)
+    mask.fill((255, 255, 255, 255))
+    pygame.draw.circle(mask, (0, 0, 0, 0), (win_size // 2, win_size // 2), win_size // 2 - 8)
+    overlay.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MIN)
+
+    while not stop_event.is_set():
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                stop_event.set()
+                break
+            elif event.type == pygame.KEYDOWN:
+                action = key_map.get(event.key)
+                if action is not None:
+                    action()
+
+        img = emulator.get_framebuffer()
+        surface = pygame.image.fromstring(img.tobytes(), (256, 256), img.mode)
+        scaled = pygame.transform.scale(surface, (win_size, win_size))
+        screen.blit(scaled, (0, 0))
+        screen.blit(overlay, (0, 0))
+        pygame.display.flip()
+        clock.tick(30)
+
+    pygame.display.quit()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -69,6 +143,30 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tick-step", type=int, default=None, help="Advance simulated clock by N seconds/frame")
     parser.add_argument("--max-frames", type=int, default=None, help="Stop after flushing N frames")
     parser.add_argument("--trace", action="store_true", help="Log every invoked PebbleOS syscall")
+    parser.add_argument(
+        "--pebble-port",
+        type=int,
+        default=None,
+        help="Listen on 127.0.0.1:<port> for an external Pebble Protocol client (disables built-in companion)",
+    )
+    parser.add_argument(
+        "--no-js",
+        action="store_true",
+        help="Disable auto-spawning the built-in PebbleKit JS Companion",
+    )
+    parser.add_argument("--lat", type=float, default=None, help="Simulated geolocation latitude")
+    parser.add_argument("--lon", type=float, default=None, help="Simulated geolocation longitude")
+    parser.add_argument(
+        "--config",
+        type=str,
+        default=None,
+        help="JSON string or file path to pre-seed localStorage and inject webviewclosed headlessly",
+    )
+    parser.add_argument(
+        "--configure",
+        action="store_true",
+        help="Open Watchapp configuration (showConfiguration) in browser after ready",
+    )
     args = parser.parse_args(argv)
 
     options = RunnerOptions(
@@ -77,6 +175,12 @@ def main(argv: list[str] | None = None) -> int:
         tick_step=args.tick_step,
         max_frames=args.max_frames,
         trace=args.trace,
+        no_js=args.no_js,
+        pebble_port=args.pebble_port,
+        lat=args.lat,
+        lon=args.lon,
+        config=args.config,
+        configure=args.configure,
     )
     lua_code = _build_lua_launcher(args.pbw, options)
 
@@ -101,8 +205,6 @@ def main(argv: list[str] | None = None) -> int:
                 # Ensure VideoRecorder samples at least one rendered frame on fast headless runs.
                 time.sleep(max(0.05, 1.5 / max(args.fps, 1.0)))
         else:
-            from halo_emulator.cli import _pygame_window
-
             stop_event = threading.Event()
 
             def _watch_lua() -> None:
@@ -114,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
             watcher = threading.Thread(target=_watch_lua, daemon=True)
             watcher.start()
             try:
-                _pygame_window(emu, stop_event)
+                _atlas_pygame_window(emu, stop_event)
             except KeyboardInterrupt:
                 pass
             finally:

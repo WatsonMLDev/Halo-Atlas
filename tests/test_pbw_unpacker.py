@@ -88,6 +88,54 @@ class PbwUnpackerTests(unittest.TestCase):
             with self.assertRaises(PbwError):
                 unpack_pbw(empty)
 
+    def test_extracts_pebble_js_app_keys_message_keys_and_capabilities(self) -> None:
+        import json
+        from halo_atlas.pbw import unpack_pbw
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = pathlib.Path(tmp)
+
+            # SDK 3 appKeys dict + capabilities + pebble-js-app.js
+            p_sdk3 = tmp_dir / "sdk3.pbw"
+            _make_pbw(
+                p_sdk3,
+                {
+                    "chalk/pebble-app.bin": b"PBLAPP\x00\x00chalk",
+                    "pebble-js-app.js": b"Pebble.addEventListener('ready', function() {});",
+                    "appinfo.json": json.dumps(
+                        {
+                            "uuid": "11223344-5566-7788-99aa-bbccddeeff00",
+                            "appKeys": {"TEMPERATURE": 0, "CITY": 1},
+                            "capabilities": ["configurable", "location"],
+                        }
+                    ).encode("utf-8"),
+                },
+            )
+            u3 = unpack_pbw(p_sdk3)
+            self.assertEqual(u3.uuid, "11223344-5566-7788-99aa-bbccddeeff00")
+            self.assertEqual(u3.app_keys, {"TEMPERATURE": 0, "CITY": 1})
+            self.assertEqual(u3.capabilities, ("configurable", "location"))
+            self.assertEqual(u3.js_source, "Pebble.addEventListener('ready', function() {});")
+
+            # SDK 4 messageKeys list (with array stride) and no pebble-js-app.js
+            p_sdk4 = tmp_dir / "sdk4.pbw"
+            _make_pbw(
+                p_sdk4,
+                {
+                    "gabbro/pebble-app.bin": b"PBLAPP\x00\x00gabbro",
+                    "appinfo.json": json.dumps(
+                        {
+                            "uuid": "aabbccdd-eeff-0011-2233-445566778899",
+                            "messageKeys": ["FIRST", "ARR[3]", "AFTER"],
+                        }
+                    ).encode("utf-8"),
+                },
+            )
+            u4 = unpack_pbw(p_sdk4)
+            self.assertEqual(u4.app_keys, {"FIRST": 10000, "ARR": 10001, "AFTER": 10004})
+            self.assertEqual(u4.capabilities, ())
+            self.assertIsNone(u4.js_source)
+
 
 if __name__ == "__main__":
     unittest.main()
