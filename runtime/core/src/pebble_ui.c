@@ -38,6 +38,23 @@ struct pebble_bitmap_layer {
     uint8_t compositing_mode;
 };
 
+typedef struct pebble_scroll_layer pebble_scroll_layer_t;
+typedef void (*pebble_scroll_layer_cb_t)(pebble_scroll_layer_t *scroll_layer, void *context);
+
+typedef struct {
+    pebble_click_config_provider_t click_config_provider;
+    pebble_scroll_layer_cb_t content_offset_changed_handler;
+} pebble_scroll_layer_callbacks_t;
+
+struct pebble_scroll_layer {
+    struct pebble_layer layer;
+    struct pebble_layer content_sublayer;
+    pebble_scroll_layer_callbacks_t callbacks;
+    void *context;
+    bool shadow_hidden;
+    bool paging;
+};
+
 struct pebble_window {
     struct pebble_layer root_layer;
     pebble_gcolor8_t bg_color;
@@ -1325,6 +1342,300 @@ exit_loop:
     clear_button_configs(NULL);
 }
 
+/* --- ScrollLayer Composite UI (17 syscalls) --- */
+
+static pebble_gpoint_t scroll_layer_clamp_offset(const pebble_scroll_layer_t *sl, pebble_gpoint_t offset) {
+    int32_t min_x = (int32_t)sl->layer.frame.size.w - (int32_t)sl->content_sublayer.frame.size.w;
+    int32_t min_y = (int32_t)sl->layer.frame.size.h - (int32_t)sl->content_sublayer.frame.size.h;
+    if (min_x > 0) {
+        min_x = 0;
+    }
+    if (min_y > 0) {
+        min_y = 0;
+    }
+    if (offset.x > 0) {
+        offset.x = 0;
+    } else if (offset.x < min_x) {
+        offset.x = (int16_t)min_x;
+    }
+    if (offset.y > 0) {
+        offset.y = 0;
+    } else if (offset.y < min_y) {
+        offset.y = (int16_t)min_y;
+    }
+    return offset;
+}
+
+static void scroll_layer_set_offset_internal(pebble_scroll_layer_t *sl, pebble_gpoint_t offset) {
+    if (sl == NULL) {
+        return;
+    }
+    pebble_gpoint_t clamped = scroll_layer_clamp_offset(sl, offset);
+    bool changed = (clamped.x != sl->content_sublayer.frame.origin.x ||
+                    clamped.y != sl->content_sublayer.frame.origin.y);
+    sl->content_sublayer.frame.origin = clamped;
+    g_display_dirty = true;
+    if (changed && sl->callbacks.content_offset_changed_handler != NULL) {
+        void *cb_ctx = (sl->context != NULL) ? sl->context : (void *)sl;
+        sl->callbacks.content_offset_changed_handler(sl, cb_ctx);
+    }
+}
+
+static pebble_scroll_layer_t *shim_scroll_layer_create(pebble_grect_t frame) {
+    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_CREATE, true);
+    pebble_scroll_layer_t *sl = (pebble_scroll_layer_t *)pebble_app_calloc(1u, sizeof(*sl));
+    if (sl == NULL) {
+        return NULL;
+    }
+    init_layer(&sl->layer, frame);
+    sl->layer.clips = true;
+    pebble_grect_t content_frame = {
+        .origin = {.x = 0, .y = 0},
+        .size = frame.size,
+    };
+    init_layer(&sl->content_sublayer, content_frame);
+    sl->content_sublayer.clips = false;
+    sl->content_sublayer.parent = &sl->layer;
+    sl->layer.first_child = &sl->content_sublayer;
+    return sl;
+}
+
+static void shim_scroll_layer_destroy(pebble_scroll_layer_t *sl) {
+    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_DESTROY, true);
+    if (sl == NULL) {
+        return;
+    }
+    detach_from_parent(&sl->layer);
+    pebble_app_free(sl);
+    g_display_dirty = true;
+}
+
+static pebble_layer_t *shim_scroll_layer_get_layer(pebble_scroll_layer_t *sl) {
+    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_GET_LAYER, true);
+    return (sl != NULL) ? &sl->layer : NULL;
+}
+
+static void shim_scroll_layer_add_child(pebble_scroll_layer_t *sl, pebble_layer_t *child) {
+    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_ADD_CHILD, true);
+    if (sl == NULL || child == NULL || child == &sl->layer || child == &sl->content_sublayer) {
+        return;
+    }
+    detach_from_parent(child);
+    child->parent = &sl->content_sublayer;
+    child->next_sibling = NULL;
+    if (sl->content_sublayer.first_child == NULL) {
+        sl->content_sublayer.first_child = child;
+    } else {
+        pebble_layer_t *tail = sl->content_sublayer.first_child;
+        while (tail->next_sibling != NULL) {
+            tail = tail->next_sibling;
+        }
+        tail->next_sibling = child;
+    }
+    propagate_window(child, sl->layer.window);
+    g_display_dirty = true;
+}
+
+static void shim_scroll_layer_set_frame(pebble_scroll_layer_t *sl, pebble_grect_t frame) {
+    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_SET_FRAME, true);
+    if (sl == NULL) {
+        return;
+    }
+    sl->layer.frame = frame;
+    sl->layer.bounds.size = frame.size;
+    scroll_layer_set_offset_internal(sl, sl->content_sublayer.frame.origin);
+}
+
+static void shim_scroll_layer_set_content_size(pebble_scroll_layer_t *sl, pebble_gsize_t size) {
+    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_SET_CONTENT_SIZE, true);
+    if (sl == NULL) {
+        return;
+    }
+    sl->content_sublayer.frame.size = size;
+    sl->content_sublayer.bounds.size = size;
+    scroll_layer_set_offset_internal(sl, sl->content_sublayer.frame.origin);
+}
+
+static pebble_gsize_t shim_scroll_layer_get_content_size(const pebble_scroll_layer_t *sl) {
+    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_GET_CONTENT_SIZE, true);
+    if (sl == NULL) {
+        return (pebble_gsize_t){0, 0};
+    }
+    return sl->content_sublayer.frame.size;
+}
+
+static void shim_scroll_layer_set_content_offset(
+    pebble_scroll_layer_t *sl,
+    pebble_gpoint_t offset,
+    bool animated) {
+    (void)animated;
+    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_SET_CONTENT_OFFSET, true);
+    scroll_layer_set_offset_internal(sl, offset);
+}
+
+static pebble_gpoint_t shim_scroll_layer_get_content_offset(pebble_scroll_layer_t *sl) {
+    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_GET_CONTENT_OFFSET, true);
+    if (sl == NULL) {
+        return (pebble_gpoint_t){0, 0};
+    }
+    return sl->content_sublayer.frame.origin;
+}
+
+static void shim_scroll_layer_set_callbacks(
+    pebble_scroll_layer_t *sl,
+    pebble_scroll_layer_callbacks_t callbacks) {
+    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_SET_CALLBACKS, true);
+    if (sl != NULL) {
+        sl->callbacks = callbacks;
+    }
+}
+
+static void shim_scroll_layer_set_context(pebble_scroll_layer_t *sl, void *context) {
+    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_SET_CONTEXT, true);
+    if (sl != NULL) {
+        sl->context = context;
+    }
+}
+
+static void shim_scroll_layer_set_shadow_hidden(pebble_scroll_layer_t *sl, bool hidden) {
+    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_SET_SHADOW_HIDDEN, true);
+    if (sl != NULL) {
+        sl->shadow_hidden = hidden;
+        g_display_dirty = true;
+    }
+}
+
+static bool shim_scroll_layer_get_shadow_hidden(const pebble_scroll_layer_t *sl) {
+    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_GET_SHADOW_HIDDEN, true);
+    return (sl != NULL) ? sl->shadow_hidden : true;
+}
+
+static void shim_scroll_layer_set_paging(pebble_scroll_layer_t *sl, bool paging) {
+    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_SET_PAGING, true);
+    if (sl != NULL) {
+        sl->paging = paging;
+    }
+}
+
+static bool shim_scroll_layer_get_paging(const pebble_scroll_layer_t *sl) {
+    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_GET_PAGING, true);
+    return (sl != NULL) ? sl->paging : false;
+}
+
+static void shim_scroll_layer_scroll_up_click_handler(
+    pebble_click_recognizer_ref_t recognizer,
+    void *context) {
+    (void)recognizer;
+    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_SCROLL_UP_CLICK_HANDLER, true);
+    pebble_scroll_layer_t *sl = (pebble_scroll_layer_t *)context;
+    if (sl == NULL) {
+        return;
+    }
+    int16_t step = sl->paging ? sl->layer.frame.size.h : 16;
+    if (step <= 0) {
+        step = 16;
+    }
+    pebble_gpoint_t cur = sl->content_sublayer.frame.origin;
+    cur.y = (int16_t)(cur.y + step);
+    scroll_layer_set_offset_internal(sl, cur);
+}
+
+static void shim_scroll_layer_scroll_down_click_handler(
+    pebble_click_recognizer_ref_t recognizer,
+    void *context) {
+    (void)recognizer;
+    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_SCROLL_DOWN_CLICK_HANDLER, true);
+    pebble_scroll_layer_t *sl = (pebble_scroll_layer_t *)context;
+    if (sl == NULL) {
+        return;
+    }
+    int16_t step = sl->paging ? sl->layer.frame.size.h : 16;
+    if (step <= 0) {
+        step = 16;
+    }
+    pebble_gpoint_t cur = sl->content_sublayer.frame.origin;
+    cur.y = (int16_t)(cur.y - step);
+    scroll_layer_set_offset_internal(sl, cur);
+}
+
+static void scroll_layer_click_config_provider(void *context) {
+    pebble_scroll_layer_t *sl = (pebble_scroll_layer_t *)context;
+    if (sl == NULL) {
+        return;
+    }
+    g_button_cfg[PEBBLE_BUTTON_ID_UP].single_handler = shim_scroll_layer_scroll_up_click_handler;
+    g_button_cfg[PEBBLE_BUTTON_ID_UP].context = sl;
+    g_button_cfg[PEBBLE_BUTTON_ID_DOWN].single_handler = shim_scroll_layer_scroll_down_click_handler;
+    g_button_cfg[PEBBLE_BUTTON_ID_DOWN].context = sl;
+    if (sl->callbacks.click_config_provider != NULL) {
+        void *user_ctx = (sl->context != NULL) ? sl->context : (void *)sl;
+        g_button_cfg[PEBBLE_BUTTON_ID_SELECT].context = user_ctx;
+        g_button_cfg[PEBBLE_BUTTON_ID_BACK].context = user_ctx;
+        sl->callbacks.click_config_provider(user_ctx);
+    }
+}
+
+static void shim_scroll_layer_set_click_config_onto_window(
+    pebble_scroll_layer_t *sl,
+    pebble_window_t *win) {
+    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_SET_CLICK_CONFIG_ONTO_WINDOW, true);
+    if (sl == NULL || win == NULL) {
+        return;
+    }
+    set_click_config_common(win, scroll_layer_click_config_provider, sl, true);
+}
+
+/* --- Connection, Clock & Launch Lightweight Services --- */
+
+static bool companion_is_connected(void) {
+    const pebble_hal_t *hal = pebble_rt_hal();
+    return (hal != NULL && hal->send_protocol_packet != NULL);
+}
+
+static bool shim_connection_service_peek_pebble_app(void) {
+    pebble_rt_record_syscall(PEBBLE_SYS_CONNECTION_SERVICE_PEEK_PEBBLE_APP_CONNECTION, true);
+    return companion_is_connected();
+}
+
+static bool shim_connection_service_peek_pebblekit(void) {
+    pebble_rt_record_syscall(PEBBLE_SYS_CONNECTION_SERVICE_PEEK_PEBBLEKIT_CONNECTION, true);
+    return companion_is_connected();
+}
+
+static void shim_connection_service_subscribe(void *h1, void *h2) {
+    (void)h1;
+    (void)h2;
+    pebble_rt_record_syscall(PEBBLE_SYS_CONNECTION_SERVICE_SUBSCRIBE, true);
+}
+
+static void shim_connection_service_unsubscribe(void) {
+    pebble_rt_record_syscall(PEBBLE_SYS_CONNECTION_SERVICE_UNSUBSCRIBE, true);
+}
+
+static bool shim_bluetooth_connection_service_peek(void) {
+    pebble_rt_record_syscall(PEBBLE_SYS_BLUETOOTH_CONNECTION_SERVICE_PEEK, true);
+    return companion_is_connected();
+}
+
+static void shim_bluetooth_connection_service_subscribe(void *handler) {
+    (void)handler;
+    pebble_rt_record_syscall(PEBBLE_SYS_BLUETOOTH_CONNECTION_SERVICE_SUBSCRIBE, true);
+}
+
+static void shim_bluetooth_connection_service_unsubscribe(void) {
+    pebble_rt_record_syscall(PEBBLE_SYS_BLUETOOTH_CONNECTION_SERVICE_UNSUBSCRIBE, true);
+}
+
+static bool shim_clock_is_24h_style(void) {
+    pebble_rt_record_syscall(PEBBLE_SYS_CLOCK_IS_24H_STYLE, true);
+    return false;
+}
+
+static uint32_t shim_launch_reason(void) {
+    pebble_rt_record_syscall(PEBBLE_SYS_LAUNCH_REASON, true);
+    return 1u; /* APP_LAUNCH_USER */
+}
+
 void pebble_ui_register_syscalls(void **table) {
     table[PEBBLE_SYS_APP_EVENT_LOOP] = (void *)shim_app_event_loop;
     table[PEBBLE_SYS_TICK_TIMER_SERVICE_SUBSCRIBE] = (void *)shim_tick_timer_subscribe;
@@ -1424,4 +1735,40 @@ void pebble_ui_register_syscalls(void **table) {
     table[PEBBLE_SYS_BITMAP_LAYER_SET_BACKGROUND_COLOR_2BIT] =
         (void *)shim_bitmap_layer_set_background_color_2bit;
     table[PEBBLE_SYS_BITMAP_LAYER_SET_COMPOSITING_MODE] = (void *)shim_bitmap_layer_set_compositing_mode;
+
+    table[PEBBLE_SYS_SCROLL_LAYER_CREATE] = (void *)shim_scroll_layer_create;
+    table[PEBBLE_SYS_SCROLL_LAYER_DESTROY] = (void *)shim_scroll_layer_destroy;
+    table[PEBBLE_SYS_SCROLL_LAYER_GET_LAYER] = (void *)shim_scroll_layer_get_layer;
+    table[PEBBLE_SYS_SCROLL_LAYER_ADD_CHILD] = (void *)shim_scroll_layer_add_child;
+    table[PEBBLE_SYS_SCROLL_LAYER_SET_FRAME] = (void *)shim_scroll_layer_set_frame;
+    table[PEBBLE_SYS_SCROLL_LAYER_SET_CONTENT_SIZE] = (void *)shim_scroll_layer_set_content_size;
+    table[PEBBLE_SYS_SCROLL_LAYER_GET_CONTENT_SIZE] = (void *)shim_scroll_layer_get_content_size;
+    table[PEBBLE_SYS_SCROLL_LAYER_SET_CONTENT_OFFSET] = (void *)shim_scroll_layer_set_content_offset;
+    table[PEBBLE_SYS_SCROLL_LAYER_GET_CONTENT_OFFSET] = (void *)shim_scroll_layer_get_content_offset;
+    table[PEBBLE_SYS_SCROLL_LAYER_SET_CALLBACKS] = (void *)shim_scroll_layer_set_callbacks;
+    table[PEBBLE_SYS_SCROLL_LAYER_SET_CONTEXT] = (void *)shim_scroll_layer_set_context;
+    table[PEBBLE_SYS_SCROLL_LAYER_SET_CLICK_CONFIG_ONTO_WINDOW] =
+        (void *)shim_scroll_layer_set_click_config_onto_window;
+    table[PEBBLE_SYS_SCROLL_LAYER_SCROLL_UP_CLICK_HANDLER] =
+        (void *)shim_scroll_layer_scroll_up_click_handler;
+    table[PEBBLE_SYS_SCROLL_LAYER_SCROLL_DOWN_CLICK_HANDLER] =
+        (void *)shim_scroll_layer_scroll_down_click_handler;
+    table[PEBBLE_SYS_SCROLL_LAYER_SET_SHADOW_HIDDEN] = (void *)shim_scroll_layer_set_shadow_hidden;
+    table[PEBBLE_SYS_SCROLL_LAYER_GET_SHADOW_HIDDEN] = (void *)shim_scroll_layer_get_shadow_hidden;
+    table[PEBBLE_SYS_SCROLL_LAYER_SET_PAGING] = (void *)shim_scroll_layer_set_paging;
+    table[PEBBLE_SYS_SCROLL_LAYER_GET_PAGING] = (void *)shim_scroll_layer_get_paging;
+
+    table[PEBBLE_SYS_CONNECTION_SERVICE_PEEK_PEBBLE_APP_CONNECTION] =
+        (void *)shim_connection_service_peek_pebble_app;
+    table[PEBBLE_SYS_CONNECTION_SERVICE_PEEK_PEBBLEKIT_CONNECTION] =
+        (void *)shim_connection_service_peek_pebblekit;
+    table[PEBBLE_SYS_CONNECTION_SERVICE_SUBSCRIBE] = (void *)shim_connection_service_subscribe;
+    table[PEBBLE_SYS_CONNECTION_SERVICE_UNSUBSCRIBE] = (void *)shim_connection_service_unsubscribe;
+    table[PEBBLE_SYS_BLUETOOTH_CONNECTION_SERVICE_PEEK] = (void *)shim_bluetooth_connection_service_peek;
+    table[PEBBLE_SYS_BLUETOOTH_CONNECTION_SERVICE_SUBSCRIBE] =
+        (void *)shim_bluetooth_connection_service_subscribe;
+    table[PEBBLE_SYS_BLUETOOTH_CONNECTION_SERVICE_UNSUBSCRIBE] =
+        (void *)shim_bluetooth_connection_service_unsubscribe;
+    table[PEBBLE_SYS_CLOCK_IS_24H_STYLE] = (void *)shim_clock_is_24h_style;
+    table[PEBBLE_SYS_LAUNCH_REASON] = (void *)shim_launch_reason;
 }
