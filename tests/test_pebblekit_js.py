@@ -821,6 +821,100 @@ int main(void) {
                 arr_nack = np.array(emu.get_framebuffer().convert("RGB"))
                 self.assertEqual(tuple(int(c) for c in arr_nack[128, 128]), (0, 255, 0))
 
+    def test_clay_data_uri_served_over_localhost_http_with_hash_preserved(self) -> None:
+        app_uuid_str = "8899aabb-ccdd-eeff-0011-223344556677"
+        app_uuid_bytes = bytes.fromhex(app_uuid_str.replace("-", ""))
+
+        c_src = WATCHAPP_COLOR_RENDER_DECLS + r"""
+static Window *s_win;
+static uint8_t s_color = 0xF0;
+static void exit_cb(void *data) { (void)data; window_stack_pop(false); }
+static void draw_cb(Layer *layer, GContext *ctx) {
+    graphics_context_set_fill_color(ctx, (GColor8){s_color});
+    graphics_fill_rect(ctx, layer_get_bounds(layer), 0, 0);
+}
+static void on_load(Window *w) { layer_set_update_proc(window_get_root_layer(w), draw_cb); }
+static void on_inbox(DictionaryIterator *iter, void *ctx) {
+    (void)ctx;
+    Tuple *t = dict_find(iter, 0);
+    if (t != NULL) {
+        s_color = (uint8_t)(t->value->int32 & 0xFF);
+        layer_mark_dirty(window_get_root_layer(s_win));
+        app_timer_register(60, exit_cb, NULL);
+    }
+}
+int main(void) {
+    app_message_register_inbox_received(on_inbox);
+    app_message_open(256, 256);
+    s_win = window_create();
+    window_set_window_handlers(s_win, (WindowHandlers){.load = on_load});
+    window_stack_push(s_win, false);
+    app_timer_register(3000, exit_cb, NULL);
+    app_event_loop();
+    window_destroy(s_win);
+    return 0;
+}
+"""
+        app_bin = build_pebble_app_bin(c_src, app_name="ClayDataUriApp", uuid=app_uuid_bytes)
+        with tempfile.TemporaryDirectory() as tmp:
+            pbw = pathlib.Path(tmp) / "clay.pbw"
+            _pack_js_pbw(
+                pbw,
+                app_bin=app_bin,
+                appinfo={"uuid": app_uuid_str, "appKeys": {"COLOR": 0}, "capabilities": ["configurable"]},
+                js_source=(
+                    "Pebble.addEventListener('showConfiguration', function() {\n"
+                    "  var html = encodeURIComponent('<!doctype html><h1>TouchySettings</h1>');\n"
+                    "  Pebble.openURL('data:text/html;charset=utf-8,' + html + '#clay-payload');\n"
+                    "});\n"
+                    "Pebble.addEventListener('webviewclosed', function(e) {\n"
+                    "  var cfg = JSON.parse(decodeURIComponent(e.response));\n"
+                    "  Pebble.sendAppMessage({ COLOR: cfg.color });\n"
+                    "});\n"
+                ),
+            )
+            url_ready = threading.Event()
+            urls: list[str] = []
+
+            def _on_url(u: str) -> None:
+                urls.append(u)
+                url_ready.set()
+
+            with AtlasHaloEmulator(print_handler=None, on_open_url=_on_url) as emu:
+                emu.connect()
+
+                def _drive() -> None:
+                    self.assertTrue(url_ready.wait(timeout=3.0))
+                    opened = urls[0]
+                    parsed = urlparse(opened)
+                    self.assertEqual(parsed.scheme, "http")
+                    self.assertEqual(parsed.path, "/config")
+                    self.assertEqual(parsed.fragment, "clay-payload")
+                    return_to = parse_qs(parsed.query)["return_to"][0]
+                    self.assertTrue(return_to.endswith("/close#"))
+
+                    with urlopen(opened.split("#", 1)[0], timeout=3.0) as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertIn("<h1>TouchySettings</h1>", resp.read().decode("utf-8"))
+
+                    submit_url = return_to[:-1].replace("/close", "/submit")
+                    req = Request(
+                        submit_url,
+                        data=quote(json.dumps({"color": 0xCC})).encode("utf-8"),
+                        method="POST",
+                    )
+                    with urlopen(req, timeout=3.0) as resp:
+                        self.assertEqual(resp.status, 200)
+
+                t = threading.Thread(target=_drive, daemon=True)
+                t.start()
+                emu.execute_lua(
+                    f"return frame.pebble.run('{pbw.as_posix()}', {{ configure = true, no_browser = true }})"
+                )
+                t.join(timeout=3.0)
+                arr = np.array(emu.get_framebuffer().convert("RGB"))
+                self.assertEqual(tuple(int(c) for c in arr[128, 128]), (0, 255, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

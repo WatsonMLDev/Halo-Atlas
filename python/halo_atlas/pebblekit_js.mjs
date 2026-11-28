@@ -484,12 +484,34 @@ class PebbleXMLHttpRequest {
   }
 }
 
-function appendReturnTo(rawUrl, callbackUrl) {
-  if (rawUrl.startsWith("data:")) {
-    return rawUrl
-      .replaceAll("pebblejs://close#", callbackUrl)
-      .replaceAll("pebblejs%3A%2F%2Fclose%23", encodeURIComponent(callbackUrl));
+function decodeDataHtmlUri(rawUrl) {
+  if (!rawUrl.startsWith("data:")) {
+    return null;
   }
+  const hashIdx = rawUrl.indexOf("#");
+  const withoutHash = hashIdx >= 0 ? rawUrl.slice(0, hashIdx) : rawUrl;
+  const hash = hashIdx >= 0 ? rawUrl.slice(hashIdx) : "";
+  const commaIdx = withoutHash.indexOf(",");
+  if (commaIdx < 0) {
+    return null;
+  }
+  const header = withoutHash.slice(5, commaIdx).toLowerCase();
+  if (!header.startsWith("text/html")) {
+    return null;
+  }
+  const body = withoutHash.slice(commaIdx + 1);
+  let html;
+  try {
+    html = header.includes(";base64")
+      ? Buffer.from(body, "base64").toString("utf8")
+      : decodeURIComponent(body);
+  } catch {
+    html = body;
+  }
+  return { html, hash };
+}
+
+function appendReturnTo(rawUrl, callbackUrl) {
   const hashIdx = rawUrl.indexOf("#");
   const base = hashIdx >= 0 ? rawUrl.slice(0, hashIdx) : rawUrl;
   const hash = hashIdx >= 0 ? rawUrl.slice(hashIdx) : "";
@@ -679,8 +701,17 @@ function main() {
     },
     openURL(url) {
       closeActiveConfigServer();
+      const rawUrl = String(url);
+      const dataPage = decodeDataHtmlUri(rawUrl);
+      let callbackUrl = "";
       const server = http.createServer((req, res) => {
         const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+        if (req.method === "GET" && reqUrl.pathname === "/config" && dataPage !== null) {
+          const renderedHtml = dataPage.html.replaceAll("pebblejs://close#", callbackUrl);
+          res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+          res.end(renderedHtml);
+          return;
+        }
         if (req.method === "POST" && (reqUrl.pathname === "/submit" || reqUrl.pathname === "/close")) {
           const chunks = [];
           req.on("data", (c) => chunks.push(c));
@@ -725,11 +756,14 @@ fetch("/submit", { method: "POST", body: hash }).then(() => {
       server.listen(0, "127.0.0.1", () => {
         const addr = server.address();
         const port = typeof addr === "object" && addr ? addr.port : 0;
-        const callbackUrl = `http://127.0.0.1:${port}/close#`;
-        const rewritten = appendReturnTo(String(url), callbackUrl);
-        process.stdout.write(`HALO_ATLAS_OPEN_URL:${rewritten}\n`);
+        callbackUrl = `http://127.0.0.1:${port}/close#`;
+        const targetUrl =
+          dataPage !== null
+            ? `http://127.0.0.1:${port}/config?return_to=${encodeURIComponent(callbackUrl)}${dataPage.hash}`
+            : appendReturnTo(rawUrl, callbackUrl);
+        process.stdout.write(`HALO_ATLAS_OPEN_URL:${targetUrl}\n`);
         if (!meta.noBrowser && !process.env.HALO_ATLAS_NO_BROWSER) {
-          openSystemBrowser(rewritten);
+          openSystemBrowser(targetUrl);
         }
       });
     },
