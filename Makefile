@@ -33,7 +33,10 @@ CORE_SRCS := \
 	$(CORE_DIR)/src/pebble_timer.c \
 	$(CORE_DIR)/src/pebble_dict.c \
 	$(CORE_DIR)/src/pebble_app_message.c \
-	$(CORE_DIR)/src/pebble_ui.c
+	$(CORE_DIR)/src/pebble_ui.c \
+	$(CORE_DIR)/src/pebble_pdc.c \
+	$(CORE_DIR)/src/pebble_anim.c \
+	$(CORE_DIR)/src/pebble_ui_composite.c
 
 HAL_SRCS := \
 	$(HAL_DIR)/pebble_hal_posix_arm.c \

@@ -168,6 +168,77 @@ void pebble_gfx_set_layer_transform(pebble_gcontext_t *ctx, pebble_gpoint_t orig
     ctx->clip = clip;
 }
 
+void pebble_gfx_save_state(const pebble_gcontext_t *ctx, pebble_gcontext_state_t *out) {
+    if (ctx == NULL || out == NULL) {
+        return;
+    }
+    out->origin = ctx->origin;
+    out->clip = ctx->clip;
+    out->stroke_color = ctx->stroke_color;
+    out->fill_color = ctx->fill_color;
+    out->text_color = ctx->text_color;
+    out->stroke_width = ctx->stroke_width;
+    out->compositing_mode = ctx->compositing_mode;
+    out->antialiased = ctx->antialiased;
+}
+
+void pebble_gfx_restore_state(pebble_gcontext_t *ctx, const pebble_gcontext_state_t *in) {
+    if (ctx == NULL || in == NULL) {
+        return;
+    }
+    ctx->origin = in->origin;
+    ctx->clip = in->clip;
+    ctx->stroke_color = in->stroke_color;
+    ctx->fill_color = in->fill_color;
+    ctx->text_color = in->text_color;
+    ctx->stroke_width = in->stroke_width;
+    ctx->compositing_mode = in->compositing_mode;
+    ctx->antialiased = in->antialiased;
+}
+
+pebble_gpoint_t pebble_gfx_get_origin(const pebble_gcontext_t *ctx) {
+    pebble_gpoint_t zero = {0, 0};
+    return (ctx != NULL) ? ctx->origin : zero;
+}
+
+void pebble_gfx_set_origin_internal(pebble_gcontext_t *ctx, pebble_gpoint_t origin) {
+    if (ctx != NULL) {
+        ctx->origin = origin;
+    }
+}
+
+void pebble_gfx_set_fill_color_internal(pebble_gcontext_t *ctx, pebble_gcolor8_t color) {
+    if (ctx != NULL) {
+        ctx->fill_color = color;
+    }
+}
+
+pebble_gcolor8_t pebble_gfx_get_fill_color(const pebble_gcontext_t *ctx) {
+    pebble_gcolor8_t white = {.argb = PEBBLE_GCOLOR_WHITE};
+    return (ctx != NULL) ? ctx->fill_color : white;
+}
+
+void pebble_gfx_set_stroke_color_internal(pebble_gcontext_t *ctx, pebble_gcolor8_t color) {
+    if (ctx != NULL) {
+        ctx->stroke_color = color;
+    }
+}
+
+pebble_gcolor8_t pebble_gfx_get_stroke_color(const pebble_gcontext_t *ctx) {
+    pebble_gcolor8_t black = {.argb = PEBBLE_GCOLOR_BLACK};
+    return (ctx != NULL) ? ctx->stroke_color : black;
+}
+
+void pebble_gfx_set_stroke_width_internal(pebble_gcontext_t *ctx, uint8_t stroke_width) {
+    if (ctx != NULL) {
+        ctx->stroke_width = stroke_width;
+    }
+}
+
+uint8_t pebble_gfx_get_stroke_width(const pebble_gcontext_t *ctx) {
+    return (ctx != NULL) ? ctx->stroke_width : 1u;
+}
+
 static void plot_screen_pixel(const pebble_gcontext_t *ctx, int32_t sx, int32_t sy, uint8_t argb) {
     if (g_fb_captured) {
         return;
@@ -220,7 +291,15 @@ void pebble_gfx_set_compositing_mode_internal(pebble_gcontext_t *ctx, uint8_t mo
     }
 }
 
-static void fill_circle_raw(const pebble_gcontext_t *ctx, int32_t cx, int32_t cy, int32_t r, uint8_t argb) {
+void pebble_gfx_fill_circle_raw(
+    const pebble_gcontext_t *ctx,
+    int32_t cx,
+    int32_t cy,
+    int32_t r,
+    uint8_t argb) {
+    if (ctx == NULL) {
+        return;
+    }
     if (r <= 0) {
         plot_local(ctx, cx, cy, argb);
         return;
@@ -236,7 +315,20 @@ static void fill_circle_raw(const pebble_gcontext_t *ctx, int32_t cx, int32_t cy
     }
 }
 
-static void draw_circle_outline_raw(const pebble_gcontext_t *ctx, int32_t cx, int32_t cy, int32_t r, uint8_t argb) {
+static void fill_circle_raw(const pebble_gcontext_t *ctx, int32_t cx, int32_t cy, int32_t r, uint8_t argb) {
+    pebble_gfx_fill_circle_raw(ctx, cx, cy, r, argb);
+}
+
+void pebble_gfx_draw_circle_outline_raw(
+    const pebble_gcontext_t *ctx,
+    int32_t cx,
+    int32_t cy,
+    int32_t r,
+    uint8_t stroke_width,
+    uint8_t argb) {
+    if (ctx == NULL || stroke_width == 0u) {
+        return;
+    }
     if (r <= 0) {
         plot_local(ctx, cx, cy, argb);
         return;
@@ -244,7 +336,7 @@ static void draw_circle_outline_raw(const pebble_gcontext_t *ctx, int32_t cx, in
     int32_t x = r;
     int32_t y = 0;
     int32_t err = 1 - r;
-    int32_t brush = (ctx->stroke_width > 1u) ? (int32_t)(ctx->stroke_width / 2u) : 0;
+    int32_t brush = (stroke_width > 1u) ? (int32_t)(stroke_width / 2u) : 0;
     while (x >= y) {
         int32_t pts[8][2] = {
             {cx + x, cy + y}, {cx + y, cy + x}, {cx - y, cy + x}, {cx - x, cy + y},
@@ -252,7 +344,7 @@ static void draw_circle_outline_raw(const pebble_gcontext_t *ctx, int32_t cx, in
         };
         for (int i = 0; i < 8; ++i) {
             if (brush > 0) {
-                fill_circle_raw(ctx, pts[i][0], pts[i][1], brush, argb);
+                pebble_gfx_fill_circle_raw(ctx, pts[i][0], pts[i][1], brush, argb);
             } else {
                 plot_local(ctx, pts[i][0], pts[i][1], argb);
             }
@@ -267,23 +359,33 @@ static void draw_circle_outline_raw(const pebble_gcontext_t *ctx, int32_t cx, in
     }
 }
 
-static void draw_line_raw(
+static void draw_circle_outline_raw(const pebble_gcontext_t *ctx, int32_t cx, int32_t cy, int32_t r, uint8_t argb) {
+    if (ctx != NULL) {
+        pebble_gfx_draw_circle_outline_raw(ctx, cx, cy, r, ctx->stroke_width, argb);
+    }
+}
+
+void pebble_gfx_draw_line_raw(
     const pebble_gcontext_t *ctx,
     int32_t x0,
     int32_t y0,
     int32_t x1,
     int32_t y1,
+    uint8_t stroke_width,
     uint8_t argb) {
+    if (ctx == NULL || stroke_width == 0u) {
+        return;
+    }
     int32_t dx = (x1 >= x0) ? (x1 - x0) : (x0 - x1);
     int32_t dy = (y1 >= y0) ? (y1 - y0) : (y0 - y1);
     int32_t sx = (x0 < x1) ? 1 : -1;
     int32_t sy = (y0 < y1) ? 1 : -1;
     int32_t err = dx - dy;
-    int32_t brush = (ctx->stroke_width > 1u) ? (int32_t)(ctx->stroke_width / 2u) : 0;
+    int32_t brush = (stroke_width > 1u) ? (int32_t)(stroke_width / 2u) : 0;
 
     for (int32_t guard = 0; guard < 2048; ++guard) {
         if (brush > 0) {
-            fill_circle_raw(ctx, x0, y0, brush, argb);
+            pebble_gfx_fill_circle_raw(ctx, x0, y0, brush, argb);
         } else {
             plot_local(ctx, x0, y0, argb);
         }
@@ -299,6 +401,18 @@ static void draw_line_raw(
             err += dx;
             y0 += sy;
         }
+    }
+}
+
+static void draw_line_raw(
+    const pebble_gcontext_t *ctx,
+    int32_t x0,
+    int32_t y0,
+    int32_t x1,
+    int32_t y1,
+    uint8_t argb) {
+    if (ctx != NULL) {
+        pebble_gfx_draw_line_raw(ctx, x0, y0, x1, y1, ctx->stroke_width, argb);
     }
 }
 
