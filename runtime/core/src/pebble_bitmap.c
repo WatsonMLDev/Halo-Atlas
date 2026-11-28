@@ -886,6 +886,90 @@ static pebble_gbitmap_t *decode_pbi_from_resource(uint32_t abs_offset, uint32_t 
 
 /* --- GBitmap blitting --- */
 
+uint8_t pebble_gbitmap_get_format_internal(const pebble_gbitmap_t *bitmap) {
+    if (bitmap == NULL) {
+        return PEBBLE_GBITMAP_FORMAT_1BIT;
+    }
+    return format_from_info_flags(bitmap->info_flags);
+}
+
+bool pebble_bitmap_sample_pixel(
+    const pebble_gbitmap_t *bitmap,
+    int32_t sx,
+    int32_t sy,
+    uint8_t comp,
+    uint8_t *argb_out) {
+    if (bitmap == NULL || bitmap->addr == NULL || argb_out == NULL) {
+        return false;
+    }
+    if (sx < 0 || sy < 0 || sx >= (int32_t)bitmap->data_width || sy >= (int32_t)bitmap->data_height) {
+        return false;
+    }
+    uint8_t fmt = format_from_info_flags(bitmap->info_flags);
+    const uint8_t *row = bitmap->addr + (size_t)sy * (size_t)bitmap->row_size_bytes;
+
+    if (fmt == PEBBLE_GBITMAP_FORMAT_1BIT) {
+        uint8_t bit = (uint8_t)((row[sx >> 3] >> (sx & 7)) & 1u);
+        switch (comp) {
+            case PEBBLE_GCOMP_OP_ASSIGN:
+                *argb_out = bit ? PEBBLE_GCOLOR_WHITE : PEBBLE_GCOLOR_BLACK;
+                return true;
+            case PEBBLE_GCOMP_OP_ASSIGN_INVERTED:
+                *argb_out = bit ? PEBBLE_GCOLOR_BLACK : PEBBLE_GCOLOR_WHITE;
+                return true;
+            case PEBBLE_GCOMP_OP_OR:
+                if (!bit) return false;
+                *argb_out = PEBBLE_GCOLOR_WHITE;
+                return true;
+            case PEBBLE_GCOMP_OP_AND:
+                if (bit) return false;
+                *argb_out = PEBBLE_GCOLOR_BLACK;
+                return true;
+            case PEBBLE_GCOMP_OP_CLEAR:
+                if (!bit) return false;
+                *argb_out = PEBBLE_GCOLOR_BLACK;
+                return true;
+            case PEBBLE_GCOMP_OP_SET:
+                if (bit) return false;
+                *argb_out = PEBBLE_GCOLOR_WHITE;
+                return true;
+            default:
+                *argb_out = bit ? PEBBLE_GCOLOR_WHITE : PEBBLE_GCOLOR_BLACK;
+                return true;
+        }
+    }
+
+    uint8_t argb = PEBBLE_GCOLOR_CLEAR;
+    if (fmt == PEBBLE_GBITMAP_FORMAT_8BIT || fmt == PEBBLE_GBITMAP_FORMAT_8BIT_CIRCULAR) {
+        argb = row[sx];
+    } else if (fmt == PEBBLE_GBITMAP_FORMAT_1BIT_PALETTE) {
+        uint8_t idx = (uint8_t)((row[sx >> 3] >> (7 - (sx & 7))) & 1u);
+        argb = (bitmap->palette != NULL)
+                   ? bitmap->palette[idx].argb
+                   : (idx ? PEBBLE_GCOLOR_WHITE : PEBBLE_GCOLOR_BLACK);
+    } else if (fmt == PEBBLE_GBITMAP_FORMAT_2BIT_PALETTE) {
+        uint8_t idx = (uint8_t)((row[sx >> 2] >> (6 - 2 * (sx & 3))) & 3u);
+        argb = (bitmap->palette != NULL) ? bitmap->palette[idx].argb : PEBBLE_GCOLOR_CLEAR;
+    } else if (fmt == PEBBLE_GBITMAP_FORMAT_4BIT_PALETTE) {
+        uint8_t idx = (uint8_t)((row[sx >> 1] >> (4 - 4 * (sx & 1))) & 0x0Fu);
+        argb = (bitmap->palette != NULL) ? bitmap->palette[idx].argb : PEBBLE_GCOLOR_CLEAR;
+    }
+
+    if (comp == PEBBLE_GCOMP_OP_ASSIGN) {
+        /* GCompOpAssign ignores alpha on color bitmaps and writes opaque pixel. */
+        *argb_out = (uint8_t)(0xC0u | (argb & 0x3Fu));
+        return true;
+    }
+
+    pebble_gcolor8_t c = {.argb = argb};
+    if (pebble_gcolor8_alpha(c) == 0u) {
+        *argb_out = PEBBLE_GCOLOR_CLEAR;
+        return false;
+    }
+    *argb_out = argb;
+    return true;
+}
+
 void pebble_bitmap_draw_in_rect(
     pebble_gcontext_t *ctx,
     const pebble_gbitmap_t *bitmap,
@@ -896,7 +980,6 @@ void pebble_bitmap_draw_in_rect(
         return;
     }
 
-    uint8_t fmt = format_from_info_flags(bitmap->info_flags);
     uint8_t comp = pebble_gfx_get_compositing_mode(ctx);
     int32_t bx = bitmap->bounds.origin.x;
     int32_t by = bitmap->bounds.origin.y;
@@ -908,64 +991,11 @@ void pebble_bitmap_draw_in_rect(
         if (sy < 0 || sy >= (int32_t)bitmap->data_height) {
             continue;
         }
-        const uint8_t *row = bitmap->addr + (size_t)sy * (size_t)bitmap->row_size_bytes;
         for (int32_t dx = 0; dx < rect.size.w; ++dx) {
             int32_t sx = bx + (dx % bw);
-            if (sx < 0 || sx >= (int32_t)bitmap->data_width) {
-                continue;
-            }
-            int32_t px = rect.origin.x + dx;
-            int32_t py = rect.origin.y + dy;
-
-            if (fmt == PEBBLE_GBITMAP_FORMAT_1BIT) {
-                uint8_t bit = (uint8_t)((row[sx >> 3] >> (sx & 7)) & 1u);
-                switch (comp) {
-                    case PEBBLE_GCOMP_OP_ASSIGN:
-                        pebble_gfx_plot_local(ctx, px, py, bit ? PEBBLE_GCOLOR_WHITE : PEBBLE_GCOLOR_BLACK);
-                        break;
-                    case PEBBLE_GCOMP_OP_ASSIGN_INVERTED:
-                        pebble_gfx_plot_local(ctx, px, py, bit ? PEBBLE_GCOLOR_BLACK : PEBBLE_GCOLOR_WHITE);
-                        break;
-                    case PEBBLE_GCOMP_OP_OR:
-                        if (bit) pebble_gfx_plot_local(ctx, px, py, PEBBLE_GCOLOR_WHITE);
-                        break;
-                    case PEBBLE_GCOMP_OP_AND:
-                        if (!bit) pebble_gfx_plot_local(ctx, px, py, PEBBLE_GCOLOR_BLACK);
-                        break;
-                    case PEBBLE_GCOMP_OP_CLEAR:
-                        if (bit) pebble_gfx_plot_local(ctx, px, py, PEBBLE_GCOLOR_BLACK);
-                        break;
-                    case PEBBLE_GCOMP_OP_SET:
-                        if (!bit) pebble_gfx_plot_local(ctx, px, py, PEBBLE_GCOLOR_WHITE);
-                        break;
-                    default:
-                        pebble_gfx_plot_local(ctx, px, py, bit ? PEBBLE_GCOLOR_WHITE : PEBBLE_GCOLOR_BLACK);
-                        break;
-                }
-            } else {
-                uint8_t argb = PEBBLE_GCOLOR_CLEAR;
-                if (fmt == PEBBLE_GBITMAP_FORMAT_8BIT || fmt == PEBBLE_GBITMAP_FORMAT_8BIT_CIRCULAR) {
-                    argb = row[sx];
-                } else if (fmt == PEBBLE_GBITMAP_FORMAT_1BIT_PALETTE) {
-                    uint8_t idx = (uint8_t)((row[sx >> 3] >> (7 - (sx & 7))) & 1u);
-                    argb = (bitmap->palette != NULL)
-                               ? bitmap->palette[idx].argb
-                               : (idx ? PEBBLE_GCOLOR_WHITE : PEBBLE_GCOLOR_BLACK);
-                } else if (fmt == PEBBLE_GBITMAP_FORMAT_2BIT_PALETTE) {
-                    uint8_t idx = (uint8_t)((row[sx >> 2] >> (6 - 2 * (sx & 3))) & 3u);
-                    argb = (bitmap->palette != NULL) ? bitmap->palette[idx].argb : PEBBLE_GCOLOR_CLEAR;
-                } else if (fmt == PEBBLE_GBITMAP_FORMAT_4BIT_PALETTE) {
-                    uint8_t idx = (uint8_t)((row[sx >> 1] >> (4 - 4 * (sx & 1))) & 0x0Fu);
-                    argb = (bitmap->palette != NULL) ? bitmap->palette[idx].argb : PEBBLE_GCOLOR_CLEAR;
-                }
-
-                if (comp == PEBBLE_GCOMP_OP_ASSIGN) {
-                    /* GCompOpAssign ignores alpha on color bitmaps and writes opaque pixel. */
-                    pebble_gfx_plot_local(ctx, px, py, (uint8_t)(0xC0u | (argb & 0x3Fu)));
-                } else {
-                    /* GCompOpSet respects 2-bit alpha transparency and blending. */
-                    pebble_gfx_plot_local(ctx, px, py, argb);
-                }
+            uint8_t argb = PEBBLE_GCOLOR_CLEAR;
+            if (pebble_bitmap_sample_pixel(bitmap, sx, sy, comp, &argb)) {
+                pebble_gfx_plot_local(ctx, rect.origin.x + dx, rect.origin.y + dy, argb);
             }
         }
     }

@@ -582,8 +582,7 @@ static size_t str_append_2d(char *dst, size_t maxsize, size_t pos, int32_t v, ch
     return pos;
 }
 
-static size_t shim_strftime(char *s, size_t maxsize, const char *format, const pebble_tm_t *tm_p) {
-    pebble_rt_record_syscall(PEBBLE_SYS_STRFTIME, true);
+size_t pebble_strftime_internal(char *s, size_t maxsize, const char *format, const pebble_tm_t *tm_p) {
     if (s == NULL || maxsize == 0u || format == NULL || tm_p == NULL) {
         return 0u;
     }
@@ -656,6 +655,15 @@ static size_t shim_strftime(char *s, size_t maxsize, const char *format, const p
     return pos;
 }
 
+static size_t shim_strftime(char *s, size_t maxsize, const char *format, const pebble_tm_t *tm_p) {
+    pebble_rt_record_syscall(PEBBLE_SYS_STRFTIME, true);
+    return pebble_strftime_internal(s, maxsize, format, tm_p);
+}
+
+bool pebble_clock_is_24h_style_internal(void) {
+    return true;
+}
+
 static void shim_clock_copy_time_string(char *buffer, uint8_t size) {
     pebble_rt_record_syscall(PEBBLE_SYS_CLOCK_COPY_TIME_STRING, true);
     if (buffer == NULL || size == 0u) {
@@ -663,12 +671,13 @@ static void shim_clock_copy_time_string(char *buffer, uint8_t size) {
     }
     pebble_tm_t tm_now;
     pebble_rt_epoch_to_tm(pebble_rt_current_epoch(), &tm_now);
-    (void)shim_strftime(buffer, (size_t)size, "%H:%M", &tm_now);
+    (void)pebble_strftime_internal(
+        buffer, (size_t)size, pebble_clock_is_24h_style_internal() ? "%H:%M" : "%I:%M", &tm_now);
 }
 
 static bool shim_clock_is_24h_style(void) {
     pebble_rt_record_syscall(PEBBLE_SYS_CLOCK_IS_24H_STYLE, true);
-    return true;
+    return pebble_clock_is_24h_style_internal();
 }
 
 void pebble_stdlib_register_syscalls(void **table) {

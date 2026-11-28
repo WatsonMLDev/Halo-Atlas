@@ -333,6 +333,9 @@ pebble_status_t pebble_runtime_run(
     pebble_timer_reset();
     pebble_app_message_reset();
     pebble_ui_reset();
+    pebble_pdc_reset();
+    pebble_anim_reset();
+    pebble_ui_composite_reset();
 
     pebble_syscall_table_init_defaults(g_syscall_table);
     g_syscall_table[PEBBLE_SYS_DIFFTIME] = (void *)pebble_shim_difftime;
@@ -346,6 +349,9 @@ pebble_status_t pebble_runtime_run(
     pebble_dict_register_syscalls(g_syscall_table);
     pebble_app_message_register_syscalls(g_syscall_table);
     pebble_ui_register_syscalls(g_syscall_table);
+    pebble_pdc_register_syscalls(g_syscall_table);
+    pebble_anim_register_syscalls(g_syscall_table);
+    pebble_ui_composite_register_syscalls(g_syscall_table);
 
     log_image_banner(hal, &info);
 
@@ -360,6 +366,9 @@ pebble_status_t pebble_runtime_run(
         result_out->image = info;
     }
 
+    pebble_ui_composite_deinit();
+    pebble_anim_deinit();
+    pebble_pdc_deinit();
     pebble_app_message_deinit();
     pebble_gfx_deinit();
     pebble_stdlib_deinit();
