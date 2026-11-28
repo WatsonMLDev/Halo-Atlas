@@ -138,10 +138,18 @@ uint32_t pebble_dict_write_begin_internal(
 }
 
 uint32_t pebble_dict_write_end_internal(pebble_dict_iterator_t *iter) {
-    if (iter == NULL || iter->dictionary == NULL || iter->cursor == NULL) {
+    if (iter == NULL || iter->dictionary == NULL) {
         return 0u;
     }
     const uint8_t *base = (const uint8_t *)iter->dictionary;
+    if (iter->cursor == NULL) {
+        /* Idempotent: apps often call dict_write_end(iter) before app_message_outbox_send(). */
+        const uint8_t *end = (const uint8_t *)iter->end;
+        if (end != NULL && end >= base + 1u) {
+            return (uint32_t)(end - base);
+        }
+        return 0u;
+    }
     const uint8_t *cur = (const uint8_t *)iter->cursor;
     if (cur < base + 1u) {
         return 0u;

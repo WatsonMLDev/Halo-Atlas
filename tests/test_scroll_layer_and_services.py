@@ -252,6 +252,122 @@ int main(void) {
                 arr_disc = np.array(emu.get_framebuffer().convert("RGB"))
                 self.assertEqual(tuple(int(c) for c in arr_disc[128, 128]), (255, 0, 0))
 
+    def test_dict_write_end_before_outbox_send_and_stdlib_strcmp_time_ms_rand(self) -> None:
+        app_uuid_str = "778899aa-bbcc-ddee-ff00-112233445566"
+        app_uuid_bytes = bytes.fromhex(app_uuid_str.replace("-", ""))
+        c_src = r"""
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct { uint8_t argb; } GColor8;
+typedef struct { int16_t x; int16_t y; } GPoint;
+typedef struct { int16_t w; int16_t h; } GSize;
+typedef struct { GPoint origin; GSize size; } GRect;
+typedef struct Window Window;
+typedef struct Layer Layer;
+typedef struct GContext GContext;
+typedef struct AppTimer AppTimer;
+typedef void (*WindowHandler)(Window *);
+typedef void (*LayerUpdateProc)(Layer *, GContext *);
+typedef void (*AppTimerCallback)(void *data);
+typedef struct { WindowHandler load, appear, disappear, unload; } WindowHandlers;
+typedef struct { void *dictionary; const void *end; void *cursor; } DictionaryIterator;
+typedef void (*AppMessageInboxReceived)(DictionaryIterator *iter, void *ctx);
+
+extern Window *window_create(void);
+extern void window_destroy(Window *);
+extern Layer *window_get_root_layer(const Window *);
+extern void window_set_window_handlers(Window *, WindowHandlers);
+extern void window_stack_push(Window *, bool);
+extern Window *window_stack_pop(bool);
+extern GRect layer_get_bounds(const Layer *);
+extern void layer_set_update_proc(Layer *, LayerUpdateProc);
+extern void layer_mark_dirty(Layer *);
+extern void graphics_context_set_fill_color(GContext *, GColor8);
+extern void graphics_fill_rect(GContext *, GRect, uint16_t, uint8_t);
+extern AppTimer *app_timer_register(uint32_t timeout_ms, AppTimerCallback cb, void *data);
+extern void app_event_loop(void);
+
+extern uint32_t app_message_open(uint32_t in_sz, uint32_t out_sz);
+extern AppMessageInboxReceived app_message_register_inbox_received(AppMessageInboxReceived cb);
+extern uint32_t app_message_outbox_begin(DictionaryIterator **iter);
+extern uint32_t app_message_outbox_send(void);
+extern uint32_t dict_write_uint8(DictionaryIterator *iter, uint32_t key, uint8_t val);
+extern uint32_t dict_write_end(DictionaryIterator *iter);
+
+extern int strcmp(const char *a, const char *b);
+extern int strncmp(const char *a, const char *b, size_t n);
+extern uint16_t time_ms(int32_t *tloc, uint16_t *out_ms);
+extern void srand(unsigned int seed);
+extern int rand(void);
+
+static Window *s_win;
+static uint8_t s_color = 0xF0;
+
+static void exit_cb(void *data) { (void)data; window_stack_pop(false); }
+static void draw_cb(Layer *layer, GContext *ctx) {
+    graphics_context_set_fill_color(ctx, (GColor8){s_color});
+    graphics_fill_rect(ctx, layer_get_bounds(layer), 0, 0);
+}
+static void on_load(Window *w) { layer_set_update_proc(window_get_root_layer(w), draw_cb); }
+static void on_inbox(DictionaryIterator *iter, void *ctx) {
+    (void)iter; (void)ctx;
+    s_color = 0xCC; /* Green when companion replies to RadarRequest */
+    layer_mark_dirty(window_get_root_layer(s_win));
+    app_timer_register(60, exit_cb, NULL);
+}
+
+int main(void) {
+    /* Verify strcmp, strncmp, time_ms, rand/srand */
+    if (strcmp("abc", "abc") != 0 || strcmp("abc", "abd") >= 0 || strcmp("abd", "abc") <= 0) return 1;
+    if (strncmp("abcdef", "abcxyz", 3) != 0 || strncmp("abcdef", "abcxyz", 4) >= 0) return 2;
+    int32_t sec = 0;
+    uint16_t ms = 9999;
+    uint16_t ret_ms = time_ms(&sec, &ms);
+    if (sec <= 0 || ret_ms != ms || ms >= 1000) return 3;
+    srand(12345u);
+    int r1 = rand();
+    int r2 = rand();
+    if (r1 == r2) return 4;
+
+    app_message_register_inbox_received(on_inbox);
+    app_message_open(128, 128);
+    /* TouchyWeather pattern: explicit dict_write_end(iter) BEFORE app_message_outbox_send() */
+    DictionaryIterator *iter = NULL;
+    if (app_message_outbox_begin(&iter) != 0) return 5;
+    dict_write_uint8(iter, 10114, 1);
+    dict_write_end(iter);
+    if (app_message_outbox_send() != 0) return 6;
+
+    s_win = window_create();
+    window_set_window_handlers(s_win, (WindowHandlers){.load = on_load});
+    window_stack_push(s_win, false);
+    app_timer_register(2500, exit_cb, NULL);
+    app_event_loop();
+    window_destroy(s_win);
+    return 0;
+}
+"""
+        app_bin = build_pebble_app_bin(c_src, app_name="RadarReqStdlibApp", uuid=app_uuid_bytes)
+        with tempfile.TemporaryDirectory() as tmp:
+            pbw = pathlib.Path(tmp) / "radar_req.pbw"
+            _pack_pbw(
+                pbw,
+                app_bin=app_bin,
+                appinfo={"uuid": app_uuid_str, "appKeys": {"RadarRequest": 10114, "RadarStatus": 10115}},
+                js_source=(
+                    "Pebble.addEventListener('appmessage', function(e) {\n"
+                    "  if (e.payload.RadarRequest) Pebble.sendAppMessage({ RadarStatus: 2 });\n"
+                    "});\n"
+                ),
+            )
+            with AtlasHaloEmulator(print_handler=None) as emu:
+                emu.connect()
+                emu.execute_lua(f"return frame.pebble.run('{pbw.as_posix()}', {{}})")
+                arr = np.array(emu.get_framebuffer().convert("RGB"))
+                self.assertEqual(tuple(int(c) for c in arr[128, 128]), (0, 255, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

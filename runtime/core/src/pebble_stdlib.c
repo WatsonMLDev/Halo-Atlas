@@ -207,6 +207,91 @@ static char *shim_strncpy(char *dst, const char *src, size_t n) {
     return dst;
 }
 
+static int shim_strcmp(const char *a, const char *b) {
+    pebble_rt_record_syscall(PEBBLE_SYS_STRCMP, true);
+    const uint8_t *pa = (const uint8_t *)a;
+    const uint8_t *pb = (const uint8_t *)b;
+    while (*pa != 0u && *pa == *pb) {
+        ++pa;
+        ++pb;
+    }
+    return (int)*pa - (int)*pb;
+}
+
+static int shim_strncmp(const char *a, const char *b, size_t n) {
+    pebble_rt_record_syscall(PEBBLE_SYS_STRNCMP, true);
+    const uint8_t *pa = (const uint8_t *)a;
+    const uint8_t *pb = (const uint8_t *)b;
+    for (size_t i = 0u; i < n; ++i) {
+        if (pa[i] != pb[i] || pa[i] == 0u) {
+            return (int)pa[i] - (int)pb[i];
+        }
+    }
+    return 0;
+}
+
+static char *shim_strcat(char *dst, const char *src) {
+    pebble_rt_record_syscall(PEBBLE_SYS_STRCAT, true);
+    size_t i = 0u;
+    while (dst[i] != '\0') {
+        ++i;
+    }
+    size_t j = 0u;
+    while (src[j] != '\0') {
+        dst[i++] = src[j++];
+    }
+    dst[i] = '\0';
+    return dst;
+}
+
+static char *shim_strncat(char *dst, const char *src, size_t n) {
+    pebble_rt_record_syscall(PEBBLE_SYS_STRNCAT, true);
+    size_t i = 0u;
+    while (dst[i] != '\0') {
+        ++i;
+    }
+    size_t j = 0u;
+    while (j < n && src[j] != '\0') {
+        dst[i++] = src[j++];
+    }
+    dst[i] = '\0';
+    return dst;
+}
+
+static uint32_t g_rng_state = 1u;
+
+static void shim_srand(unsigned int seed) {
+    pebble_rt_record_syscall(PEBBLE_SYS_SRAND, true);
+    g_rng_state = (seed != 0u) ? (uint32_t)seed : 1u;
+}
+
+static int shim_rand(void) {
+    pebble_rt_record_syscall(PEBBLE_SYS_RAND, true);
+    g_rng_state = g_rng_state * 1103515245u + 12345u;
+    return (int)((g_rng_state >> 16) & 0x7fffu);
+}
+
+static uint16_t shim_time_ms(int32_t *tloc, uint16_t *out_ms) {
+    pebble_rt_record_syscall(PEBBLE_SYS_TIME_MS, true);
+    int32_t sec = (int32_t)pebble_rt_current_epoch();
+    uint16_t ms = (uint16_t)(pebble_rt_mono_ms() % 1000u);
+    if (tloc != NULL) {
+        *tloc = sec;
+    }
+    if (out_ms != NULL) {
+        *out_ms = ms;
+    }
+    return ms;
+}
+
+static void shim_app_log(uint8_t level, const char *filename, int line, const char *fmt, ...) {
+    (void)level;
+    (void)filename;
+    (void)line;
+    (void)fmt;
+    pebble_rt_record_syscall(PEBBLE_SYS_APP_LOG, true);
+}
+
 /* --- Freestanding snprintf --- */
 
 typedef struct {
@@ -596,6 +681,15 @@ void pebble_stdlib_register_syscalls(void **table) {
     table[PEBBLE_SYS_STRLEN] = (void *)shim_strlen;
     table[PEBBLE_SYS_STRCPY] = (void *)shim_strcpy;
     table[PEBBLE_SYS_STRNCPY] = (void *)shim_strncpy;
+    table[PEBBLE_SYS_STRCMP] = (void *)shim_strcmp;
+    table[PEBBLE_SYS_STRNCMP] = (void *)shim_strncmp;
+    table[PEBBLE_SYS_STRCAT] = (void *)shim_strcat;
+    table[PEBBLE_SYS_STRNCAT] = (void *)shim_strncat;
+    table[PEBBLE_SYS_RAND] = (void *)shim_rand;
+    table[PEBBLE_SYS_SRAND] = (void *)shim_srand;
+    table[PEBBLE_SYS_TIME_MS] = (void *)shim_time_ms;
+    table[PEBBLE_SYS_TIME_MS_DEPRECATED] = (void *)shim_time_ms;
+    table[PEBBLE_SYS_APP_LOG] = (void *)shim_app_log;
     table[PEBBLE_SYS_SNPRINTF] = (void *)shim_snprintf;
     table[PEBBLE_SYS_SIN_LOOKUP] = (void *)shim_sin_lookup;
     table[PEBBLE_SYS_COS_LOOKUP] = (void *)shim_cos_lookup;

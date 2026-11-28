@@ -1626,11 +1626,6 @@ static void shim_bluetooth_connection_service_unsubscribe(void) {
     pebble_rt_record_syscall(PEBBLE_SYS_BLUETOOTH_CONNECTION_SERVICE_UNSUBSCRIBE, true);
 }
 
-static bool shim_clock_is_24h_style(void) {
-    pebble_rt_record_syscall(PEBBLE_SYS_CLOCK_IS_24H_STYLE, true);
-    return false;
-}
-
 static uint32_t shim_launch_reason(void) {
     pebble_rt_record_syscall(PEBBLE_SYS_LAUNCH_REASON, true);
     return 1u; /* APP_LAUNCH_USER */
@@ -1769,6 +1764,5 @@ void pebble_ui_register_syscalls(void **table) {
         (void *)shim_bluetooth_connection_service_subscribe;
     table[PEBBLE_SYS_BLUETOOTH_CONNECTION_SERVICE_UNSUBSCRIBE] =
         (void *)shim_bluetooth_connection_service_unsubscribe;
-    table[PEBBLE_SYS_CLOCK_IS_24H_STYLE] = (void *)shim_clock_is_24h_style;
     table[PEBBLE_SYS_LAUNCH_REASON] = (void *)shim_launch_reason;
 }
