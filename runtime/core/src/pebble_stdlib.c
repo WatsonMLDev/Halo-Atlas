@@ -661,7 +661,8 @@ static size_t shim_strftime(char *s, size_t maxsize, const char *format, const p
 }
 
 bool pebble_clock_is_24h_style_internal(void) {
-    return true;
+    const pebble_run_opts_t *opts = pebble_rt_opts();
+    return (opts == NULL) ? true : !opts->clock_12h;
 }
 
 static void shim_clock_copy_time_string(char *buffer, uint8_t size) {

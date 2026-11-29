@@ -3,19 +3,15 @@
 from __future__ import annotations
 
 import pathlib
+import shutil
 import struct
 import subprocess
 import tempfile
 import unittest
-import zipfile
 
 import numpy as np
 
-from halo_atlas.runner import PebbleRunnerSession, RunnerOptions
-from tests.pbw_builder import build_pebble_app_bin
-
-REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-RUNNER_BIN = REPO_ROOT / "build" / "pebble-runner"
+from tests.watchapp_harness import REPO_ROOT, display_px, run_watchapp
 
 # Common Pebble GColor8 ARGB2222 literals
 GCOLOR_CLEAR = 0x00
@@ -204,30 +200,17 @@ def _run_watchapp(
     platform: str = "chalk",
     max_frames: int = 1,
 ) -> tuple[object, list[np.ndarray]]:
-    app_bin = build_pebble_app_bin(PDC_C_PREAMBLE + c_body, app_name=app_name)
-    pbpack = _build_pbpack(resources)
-    frames: list[np.ndarray] = []
-
-    def on_frame(rgb888: bytes) -> None:
-        frames.append(np.frombuffer(rgb888, dtype=np.uint8).reshape(256, 256, 3).copy())
-
-    with tempfile.TemporaryDirectory() as tmp:
-        pbw_path = pathlib.Path(tmp) / f"{app_name}.pbw"
-        with zipfile.ZipFile(pbw_path, "w") as zf:
-            zf.writestr(f"{platform}/pebble-app.bin", app_bin)
-            zf.writestr(f"{platform}/app_resources.pbpack", pbpack)
-        sess = PebbleRunnerSession(
-            pbw_path,
-            on_frame=on_frame,
-            options=RunnerOptions(platform=platform, max_frames=max_frames, trace=True),
-            runner_bin=RUNNER_BIN,
-        )
-        summary = sess.run()
-    return summary, frames
+    return run_watchapp(
+        PDC_C_PREAMBLE + c_body,
+        app_name=app_name,
+        platform=platform,
+        max_frames=max_frames,
+        resources_pbpack=_build_pbpack(resources),
+    )
 
 
 def _chalk_px(fb: np.ndarray, x: int, y: int) -> tuple[int, int, int]:
-    return tuple(int(v) for v in fb[38 + y, 38 + x])
+    return display_px(fb, x, y, platform="chalk")
 
 
 class PdcVectorGraphicsTests(unittest.TestCase):
@@ -1169,6 +1152,174 @@ int main(void) {
             nm_out = subprocess.check_output(["llvm-nm", "--defined-only", "-g", str(obj)], text=True)
             self.assertIn("pebble_pdc_image_create_from_buffer", nm_out)
             self.assertIn("pebble_pdc_sequence_create_from_buffer", nm_out)
+
+    def test_pdc_buffer_loaders_declared_in_header_and_parse_valid_and_malformed(self) -> None:
+        """pebble_pdc_{image,sequence}_create_from_buffer are declared in pebble_internal.h and handle valid+malformed buffers."""
+        good_cmd = _pdc_command(
+            PDC_TYPE_PATH,
+            [(0, 0), (10, 0), (10, 10), (0, 10)],
+            stroke_color=GCOLOR_WHITE,
+            stroke_width=1,
+            fill_color=GCOLOR_RED,
+        )
+        valid_pdci = _build_pdci(24, 32, [good_cmd])
+        valid_pdcs = _build_pdcs(20, 20, [(100, [good_cmd]), (150, [good_cmd])], play_count=2)
+        trunc_pdci = valid_pdci[:-3]
+        trunc_pdcs = valid_pdcs[:-4]
+
+        def _c_bytes(data: bytes) -> str:
+            return ", ".join(f"0x{b:02X}u" for b in data)
+
+        harness_c = f"""
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "pebble_internal.h"
+#include "pebble_syscall_table_gen.h"
+
+/* Tiny freestanding arena allocator for ARM Thumb-2 buffer-loader execution test. */
+static uint8_t g_arena[8192];
+static size_t g_arena_off = 0u;
+static size_t g_live_allocs = 0u;
+void *pebble_app_calloc(size_t count, size_t size) {{
+    size_t n = count * size;
+    size_t aligned = (n + 7u) & ~(size_t)7u;
+    if (g_arena_off + aligned > sizeof(g_arena)) return NULL;
+    uint8_t *p = g_arena + g_arena_off;
+    g_arena_off += aligned;
+    pebble_memset_bytes(p, 0u, aligned);
+    g_live_allocs++;
+    return p;
+}}
+void pebble_app_free(void *ptr) {{
+    if (ptr != NULL) g_live_allocs--;
+}}
+void *pebble_rt_alloc_data(size_t size) {{ return pebble_app_calloc(1u, size); }}
+void pebble_rt_free_data(void *ptr, size_t size) {{ (void)size; pebble_app_free(ptr); }}
+void pebble_rt_record_syscall(uint32_t slot, bool implemented) {{ (void)slot; (void)implemented; }}
+bool pebble_res_lookup_id(uint32_t id, uint32_t *off, uint32_t *len) {{ (void)id; (void)off; (void)len; return false; }}
+size_t pebble_res_read_abs(uint32_t off, void *dst, size_t len) {{ (void)off; (void)dst; (void)len; return 0u; }}
+void pebble_gfx_save_state(const pebble_gcontext_t *ctx, pebble_gcontext_state_t *out) {{ (void)ctx; (void)out; }}
+void pebble_gfx_restore_state(pebble_gcontext_t *ctx, const pebble_gcontext_state_t *in) {{ (void)ctx; (void)in; }}
+void pebble_gfx_get_display_size(int16_t *w, int16_t *h) {{ if (w) *w = 180; if (h) *h = 180; }}
+pebble_gpoint_t pebble_gfx_get_origin(const pebble_gcontext_t *ctx) {{ (void)ctx; return (pebble_gpoint_t){{0, 0}}; }}
+void pebble_gfx_set_origin_internal(pebble_gcontext_t *ctx, pebble_gpoint_t orig) {{ (void)ctx; (void)orig; }}
+void pebble_gfx_plot_local(const pebble_gcontext_t *ctx, int32_t x, int32_t y, uint8_t argb) {{ (void)ctx; (void)x; (void)y; (void)argb; }}
+void pebble_gfx_draw_line_raw(const pebble_gcontext_t *ctx, int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint8_t sw, uint8_t argb) {{ (void)ctx; (void)x0; (void)y0; (void)x1; (void)y1; (void)sw; (void)argb; }}
+void pebble_gfx_fill_circle_raw(const pebble_gcontext_t *ctx, int32_t cx, int32_t cy, int32_t r, uint8_t argb) {{ (void)ctx; (void)cx; (void)cy; (void)r; (void)argb; }}
+void pebble_gfx_draw_circle_outline_raw(const pebble_gcontext_t *ctx, int32_t cx, int32_t cy, int32_t r, uint8_t sw, uint8_t argb) {{ (void)ctx; (void)cx; (void)cy; (void)r; (void)sw; (void)argb; }}
+
+typedef pebble_gsize_t (*img_bounds_fn)(pebble_gdraw_command_image_t *);
+typedef void (*img_destroy_fn)(pebble_gdraw_command_image_t *);
+typedef uint32_t (*seq_u32_fn)(pebble_gdraw_command_sequence_t *);
+typedef void (*seq_destroy_fn)(pebble_gdraw_command_sequence_t *);
+
+int32_t runner_main(int32_t argc, char **argv) {{
+    (void)argc;
+    (void)argv;
+    static const uint8_t kValidPdci[] = {{ {_c_bytes(valid_pdci)} }};
+    static const uint8_t kValidPdcs[] = {{ {_c_bytes(valid_pdcs)} }};
+    static const uint8_t kTruncPdci[] = {{ {_c_bytes(trunc_pdci)} }};
+    static const uint8_t kTruncPdcs[] = {{ {_c_bytes(trunc_pdcs)} }};
+    static const uint8_t kBadMagic[] = {{ 'B', 'A', 'D', '!', 0, 0, 0, 0, 1, 0, 10, 0, 10, 0, 0, 0 }};
+
+    static void *table[PEBBLE_SYSCALL_TABLE_SLOTS];
+    pebble_pdc_register_syscalls(table);
+    img_bounds_fn get_img_bounds = (img_bounds_fn)table[PEBBLE_SYS_GDRAW_COMMAND_IMAGE_GET_BOUNDS_SIZE];
+    img_destroy_fn destroy_img = (img_destroy_fn)table[PEBBLE_SYS_GDRAW_COMMAND_IMAGE_DESTROY];
+    seq_u32_fn get_seq_frames = (seq_u32_fn)table[PEBBLE_SYS_GDRAW_COMMAND_SEQUENCE_GET_NUM_FRAMES];
+    seq_u32_fn get_seq_dur = (seq_u32_fn)table[PEBBLE_SYS_GDRAW_COMMAND_SEQUENCE_GET_TOTAL_DURATION];
+    seq_destroy_fn destroy_seq = (seq_destroy_fn)table[PEBBLE_SYS_GDRAW_COMMAND_SEQUENCE_DESTROY];
+
+    /* Valid PDCI buffer */
+    pebble_gdraw_command_image_t *img = pebble_pdc_image_create_from_buffer(kValidPdci, sizeof(kValidPdci));
+    if (img == NULL) return 1;
+    pebble_gsize_t b = get_img_bounds(img);
+    if (b.w != 24 || b.h != 32) return 2;
+    destroy_img(img);
+
+    /* Valid PDCS buffer */
+    pebble_gdraw_command_sequence_t *seq = pebble_pdc_sequence_create_from_buffer(kValidPdcs, sizeof(kValidPdcs));
+    if (seq == NULL) return 3;
+    if (get_seq_frames(seq) != 2u || get_seq_dur(seq) != 250u) return 4;
+    destroy_seq(seq);
+
+    /* Malformed, truncated, NULL, and cross-mismatched buffers return NULL without leaks */
+    if (pebble_pdc_image_create_from_buffer(NULL, 16u) != NULL) return 10;
+    if (pebble_pdc_image_create_from_buffer(kTruncPdci, sizeof(kTruncPdci)) != NULL) return 11;
+    if (pebble_pdc_image_create_from_buffer(kBadMagic, sizeof(kBadMagic)) != NULL) return 12;
+    if (pebble_pdc_image_create_from_buffer(kValidPdcs, sizeof(kValidPdcs)) != NULL) return 13;
+
+    if (pebble_pdc_sequence_create_from_buffer(NULL, 16u) != NULL) return 20;
+    if (pebble_pdc_sequence_create_from_buffer(kTruncPdcs, sizeof(kTruncPdcs)) != NULL) return 21;
+    if (pebble_pdc_sequence_create_from_buffer(kBadMagic, sizeof(kBadMagic)) != NULL) return 22;
+    if (pebble_pdc_sequence_create_from_buffer(kValidPdci, sizeof(kValidPdci)) != NULL) return 23;
+
+    if (g_live_allocs != 0u) return 30;
+    return 0;
+}}
+"""
+        qemu = shutil.which("qemu-arm-static") or shutil.which("qemu-arm")
+        self.assertIsNotNone(qemu, "qemu-arm-static or qemu-arm must be installed")
+        res_dir = subprocess.check_output(["clang", "-print-resource-dir"], text=True).strip()
+        freestanding_inc = pathlib.Path(res_dir) / "include"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            gen_dir = tmp_path / "gen"
+            subprocess.run(
+                [
+                    "python3",
+                    str(REPO_ROOT / "tools" / "gen_syscall_table.py"),
+                    "--lib",
+                    str(REPO_ROOT / "third_party" / "pebble_sdk" / "libpebble.a"),
+                    "--out-dir",
+                    str(gen_dir),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            harness_src = tmp_path / "pdc_buf_test.c"
+            harness_src.write_text(harness_c, encoding="utf-8")
+            harness_bin = tmp_path / "pdc_buf_test"
+            build = subprocess.run(
+                [
+                    "clang",
+                    "--target=arm-linux-gnueabihf",
+                    "-march=armv7ve",
+                    "-mthumb",
+                    "-mfpu=vfpv3-d16",
+                    "-mfloat-abi=hard",
+                    "-ffreestanding",
+                    "-fno-stack-protector",
+                    "-nostdinc",
+                    "-isystem",
+                    str(freestanding_inc),
+                    "-I",
+                    str(REPO_ROOT / "runtime" / "core" / "include"),
+                    "-I",
+                    str(gen_dir),
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-O2",
+                    "-fuse-ld=lld",
+                    "-nostdlib",
+                    "-static",
+                    str(REPO_ROOT / "runtime" / "hal" / "posix_arm" / "linux_arm_start.S"),
+                    str(REPO_ROOT / "runtime" / "hal" / "posix_arm" / "freestanding_rt.c"),
+                    str(harness_src),
+                    str(REPO_ROOT / "runtime" / "core" / "src" / "pebble_pdc.c"),
+                    "-o",
+                    str(harness_bin),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(build.returncode, 0, f"buffer loader harness failed to build:\n{build.stderr}")
+            run = subprocess.run([qemu, str(harness_bin)], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, f"buffer loader harness failed with rc={run.returncode}")
 
 
 if __name__ == "__main__":

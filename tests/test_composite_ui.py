@@ -2,27 +2,13 @@
 
 from __future__ import annotations
 
-import pathlib
 import subprocess
 import sys
-import tempfile
-import threading
 import unittest
-import zipfile
 
 import numpy as np
 
-from halo_atlas.runner import PebbleRunnerSession, RunnerOptions
-from tests.pbw_builder import build_pebble_app_bin
-
-REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-RUNNER_BIN = REPO_ROOT / "build" / "pebble-runner"
-
-
-def _pack_pbw(path: pathlib.Path, *, app_bin: bytes, platform: str = "basalt") -> None:
-    entry = "pebble-app.bin" if platform == "aplite" else f"{platform}/pebble-app.bin"
-    with zipfile.ZipFile(path, "w") as z:
-        z.writestr(entry, app_bin)
+from tests.watchapp_harness import REPO_ROOT, display_px, run_watchapp
 
 
 def _run_app(
@@ -32,50 +18,23 @@ def _run_app(
     platform: str = "basalt",
     max_frames: int | None = 1,
     time_epoch: int = 1767277800,  # 2026-01-01 14:30:00 UTC
+    clock_12h: bool = False,
     inputs_per_frame: dict[int, list[bytes]] | None = None,
 ) -> tuple[list[np.ndarray], str, int]:
-    app_bin = build_pebble_app_bin(c_src, app_name=app_name)
-    frames: list[np.ndarray] = []
-    sent_frames: set[int] = set()
-    sess_ref: list[PebbleRunnerSession] = []
-
-    def on_frame(rgb888: bytes) -> None:
-        idx = len(frames)
-        frames.append(np.frombuffer(rgb888, dtype=np.uint8).reshape(256, 256, 3).copy())
-        if inputs_per_frame and idx in inputs_per_frame and idx not in sent_frames:
-            sent_frames.add(idx)
-            sess = sess_ref[0]
-            cmds = inputs_per_frame[idx]
-
-            def _send() -> None:
-                for cmd in cmds:
-                    sess.send_input(cmd)
-
-            threading.Thread(target=_send, daemon=True).start()
-
-    with tempfile.TemporaryDirectory() as tmp:
-        pbw = pathlib.Path(tmp) / f"{app_name}.pbw"
-        _pack_pbw(pbw, app_bin=app_bin, platform=platform)
-        sess = PebbleRunnerSession(
-            pbw,
-            on_frame=on_frame,
-            options=RunnerOptions(
-                platform=platform,
-                max_frames=max_frames,
-                trace=True,
-                time_epoch=time_epoch,
-            ),
-            runner_bin=RUNNER_BIN,
-        )
-        sess_ref.append(sess)
-        summary = sess.run()
-        return frames, summary.stderr, summary.returncode
+    summary, frames = run_watchapp(
+        c_src,
+        app_name=app_name,
+        platform=platform,
+        max_frames=max_frames,
+        time_epoch=time_epoch,
+        clock_12h=clock_12h,
+        inputs_per_frame=inputs_per_frame,
+    )
+    return frames, summary.stderr, summary.returncode
 
 
 def _px(frame: np.ndarray, x: int, y: int, *, platform: str = "basalt") -> tuple[int, int, int]:
-    ox, oy = (56, 44) if platform in ("basalt", "aplite") else (38, 38)
-    r, g, b = frame[oy + y, ox + x]
-    return int(r), int(g), int(b)
+    return display_px(frame, x, y, platform=platform)
 
 
 class CompositeUIServicesTests(unittest.TestCase):
@@ -436,7 +395,6 @@ extern RotBitmapLayer *rot_bitmap_layer_create(GBitmap *);
 extern void rot_bitmap_layer_destroy(RotBitmapLayer *);
 extern Layer *rot_bitmap_layer_get_layer(const RotBitmapLayer *);
 extern void rot_bitmap_layer_set_corner_clip_color(RotBitmapLayer *, GColor8);
-extern void rot_bitmap_layer_set_corner_clip_color_2bit(RotBitmapLayer *, int32_t);
 extern void rot_bitmap_layer_set_angle(RotBitmapLayer *, int32_t);
 extern void rot_bitmap_layer_increment_angle(RotBitmapLayer *, int32_t);
 extern void rot_bitmap_set_src_ic(RotBitmapLayer *, GPoint);
@@ -525,7 +483,6 @@ static void on_load(Window *w) {
     fr1.origin.y = (int16_t)(110 - fr1.size.h / 2);
     layer_set_frame(rot_bitmap_layer_get_layer(s_rot), fr1);
 
-    rot_bitmap_layer_set_corner_clip_color_2bit(s_rot, 1);
     rot_bitmap_layer_set_corner_clip_color(s_rot, (GColor8){0xCFu}); /* Cyan */
     rot_bitmap_set_compositing_mode(s_rot, 5u /* GCompOpSet */);
     rot_bitmap_layer_set_angle(s_rot, 0x2000);
@@ -1072,6 +1029,408 @@ int main(void) {
             1 for y in range(60, 104) for x in range(4, 120) if _px(f0, x, y) == (255, 255, 255)
         )
         self.assertGreater(white_px, 20, "Expected White highlighted text on SimpleMenuLayer row 1")
+
+    def test_status_bar_layer_12h_and_24h_clock_formatting(self) -> None:
+
+        c_src = r"""
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct { uint8_t argb; } GColor8;
+typedef struct Window Window;
+typedef struct Layer Layer;
+typedef struct StatusBarLayer StatusBarLayer;
+typedef void (*WindowHandler)(Window *);
+typedef struct { WindowHandler load, appear, disappear, unload; } WindowHandlers;
+
+extern Window *window_create(void);
+extern void window_destroy(Window *);
+extern Layer *window_get_root_layer(const Window *);
+extern void window_set_background_color(Window *, GColor8);
+extern void window_set_window_handlers(Window *, WindowHandlers);
+extern void window_stack_push(Window *, bool);
+extern void layer_add_child(Layer *, Layer *);
+extern void app_event_loop(void);
+extern bool clock_is_24h_style(void);
+extern void clock_copy_time_string(char *buffer, uint8_t size);
+extern StatusBarLayer *status_bar_layer_create(void);
+extern void status_bar_layer_destroy(StatusBarLayer *);
+extern Layer *status_bar_layer_get_layer(StatusBarLayer *);
+extern void status_bar_layer_set_colors(StatusBarLayer *, GColor8 bg, GColor8 fg);
+
+static StatusBarLayer *s_sb;
+static int s_rc = 0;
+
+static void on_load(Window *w) {
+    char buf[16] = {0};
+    clock_copy_time_string(buf, sizeof(buf));
+    if (clock_is_24h_style()) {
+        if (buf[0] != '1' || buf[1] != '4' || buf[2] != ':' || buf[3] != '3' || buf[4] != '0') {
+            s_rc = 11;
+        }
+    } else {
+        if (buf[0] != '0' || buf[1] != '2' || buf[2] != ':' || buf[3] != '3' || buf[4] != '0') {
+            s_rc = 12;
+        }
+    }
+    s_sb = status_bar_layer_create();
+    status_bar_layer_set_colors(s_sb, (GColor8){0xC0u}, (GColor8){0xFFu});
+    layer_add_child(window_get_root_layer(w), status_bar_layer_get_layer(s_sb));
+}
+
+int main(void) {
+    Window *w = window_create();
+    window_set_background_color(w, (GColor8){0xC0u});
+    window_set_window_handlers(w, (WindowHandlers){.load = on_load});
+    window_stack_push(w, false);
+    app_event_loop();
+    status_bar_layer_destroy(s_sb);
+    window_destroy(w);
+    return s_rc;
+}
+"""
+        sum24, frames24 = run_watchapp(
+            c_src,
+            app_name="StatusBar24h",
+            platform="basalt",
+            max_frames=1,
+            time_epoch=1767277800,  # 14:30:00 UTC
+            clock_12h=False,
+        )
+        self.assertEqual(sum24.returncode, 0, sum24.stderr)
+        self.assertIn("App exited cleanly (rc=0,", sum24.stderr)
+        self.assertNotIn("(stub)", sum24.stderr)
+
+        sum12, frames12 = run_watchapp(
+            c_src,
+            app_name="StatusBar12h",
+            platform="basalt",
+            max_frames=1,
+            time_epoch=1767277800,  # 14:30:00 UTC -> 02:30
+            clock_12h=True,
+        )
+        self.assertEqual(sum12.returncode, 0, sum12.stderr)
+        self.assertIn("App exited cleanly (rc=0,", sum12.stderr)
+        self.assertNotIn("(stub)", sum12.stderr)
+
+        strip24 = [display_px(frames24[0], x, y, platform="basalt") for y in range(16) for x in range(144)]
+        strip12 = [display_px(frames12[0], x, y, platform="basalt") for y in range(16) for x in range(144)]
+        self.assertNotEqual(strip24, strip12, "Expected StatusBarLayer 12h ('02:30') and 24h ('14:30') pixels to differ")
+        self.assertGreater(sum(1 for p in strip12 if p == (255, 255, 255)), 20)
+
+    def test_menu_layer_pad_bottom_enable_scroll_padding(self) -> None:
+
+        c_src = r"""
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct { uint8_t argb; } GColor8;
+typedef struct { int16_t x; int16_t y; } GPoint;
+typedef struct { int16_t w; int16_t h; } GSize;
+typedef struct { GPoint origin; GSize size; } GRect;
+typedef struct Window Window;
+typedef struct Layer Layer;
+typedef struct ScrollLayer ScrollLayer;
+typedef struct MenuLayer MenuLayer;
+typedef struct GContext GContext;
+typedef void (*WindowHandler)(Window *);
+typedef struct { WindowHandler load, appear, disappear, unload; } WindowHandlers;
+typedef struct { uint16_t section; uint16_t row; } MenuIndex;
+
+typedef struct {
+    uint16_t (*get_num_sections)(MenuLayer *, void *);
+    uint16_t (*get_num_rows)(MenuLayer *, uint16_t, void *);
+    int16_t  (*get_cell_height)(MenuLayer *, MenuIndex *, void *);
+    int16_t  (*get_header_height)(MenuLayer *, uint16_t, void *);
+    void     (*draw_row)(GContext *, const Layer *, MenuIndex *, void *);
+    void     (*draw_header)(GContext *, const Layer *, uint16_t, void *);
+    void     (*select_click)(MenuLayer *, MenuIndex *, void *);
+    void     (*select_long_click)(MenuLayer *, MenuIndex *, void *);
+    void     (*selection_changed)(MenuLayer *, MenuIndex, MenuIndex, void *);
+    int16_t  (*get_separator_height)(MenuLayer *, MenuIndex *, void *);
+    void     (*draw_separator)(GContext *, const Layer *, MenuIndex *, void *);
+    void     (*selection_will_change)(MenuLayer *, MenuIndex *, MenuIndex, void *);
+    void     (*draw_background)(GContext *, const Layer *, bool, void *);
+} MenuLayerCallbacks;
+
+extern Window *window_create(void);
+extern void window_destroy(Window *);
+extern Layer *window_get_root_layer(const Window *);
+extern void window_set_window_handlers(Window *, WindowHandlers);
+extern void window_stack_push(Window *, bool);
+extern void layer_add_child(Layer *, Layer *);
+extern GRect layer_get_bounds(const Layer *);
+extern GSize scroll_layer_get_content_size(const ScrollLayer *);
+extern GPoint scroll_layer_get_content_offset(ScrollLayer *);
+extern void app_event_loop(void);
+
+extern MenuLayer *menu_layer_create(GRect frame);
+extern void menu_layer_destroy(MenuLayer *);
+extern Layer *menu_layer_get_layer(const MenuLayer *);
+extern ScrollLayer *menu_layer_get_scroll_layer(const MenuLayer *);
+extern void menu_layer_set_callbacks(MenuLayer *, void *, MenuLayerCallbacks);
+extern void menu_layer_set_selected_index(MenuLayer *, MenuIndex idx, uint8_t align, bool animated);
+extern void menu_layer_set_normal_colors(MenuLayer *, GColor8 bg, GColor8 fg);
+extern void menu_layer_set_highlight_colors(MenuLayer *, GColor8 bg, GColor8 fg);
+extern void menu_layer_pad_bottom_enable(MenuLayer *, bool enable);
+extern void menu_cell_title_draw(GContext *, const Layer *, const char *);
+
+static MenuLayer *s_menu;
+static int s_rc = 0;
+
+static uint16_t cb_num_rows(MenuLayer *ml, uint16_t sec, void *ctx) { (void)ml; (void)sec; (void)ctx; return 5u; }
+static void cb_draw_row(GContext *ctx, const Layer *cell, MenuIndex *idx, void *ctx2) {
+    (void)idx; (void)ctx2;
+    menu_cell_title_draw(ctx, cell, "");
+}
+
+static void on_load(Window *w) {
+    Layer *root = window_get_root_layer(w);
+    s_menu = menu_layer_create(layer_get_bounds(root));
+    menu_layer_set_normal_colors(s_menu, (GColor8){0xC3u}, (GColor8){0xFFu});    /* Blue normal */
+    menu_layer_set_highlight_colors(s_menu, (GColor8){0xF0u}, (GColor8){0xFFu}); /* Red highlight */
+    menu_layer_set_callbacks(s_menu, NULL, (MenuLayerCallbacks){
+        .get_num_rows = cb_num_rows,
+        .draw_row = cb_draw_row,
+    });
+    ScrollLayer *sl = menu_layer_get_scroll_layer(s_menu);
+    /* 5 rows * 44px = 220px. Default pad_bottom=true must exceed 220px. */
+    GSize sz_padded = scroll_layer_get_content_size(sl);
+    if (sz_padded.h <= 220) { s_rc = 1; return; }
+    menu_layer_set_selected_index(s_menu, (MenuIndex){0u, 4u}, 0u, false);
+    int16_t off_padded = scroll_layer_get_content_offset(sl).y;
+
+    menu_layer_pad_bottom_enable(s_menu, false);
+    GSize sz_unpadded = scroll_layer_get_content_size(sl);
+    if (sz_unpadded.h != 220) { s_rc = 2; return; }
+    menu_layer_set_selected_index(s_menu, (MenuIndex){0u, 4u}, 0u, false);
+    int16_t off_unpadded = scroll_layer_get_content_offset(sl).y;
+    if (off_padded >= off_unpadded) { s_rc = 3; return; }
+
+    /* Re-enable pad_bottom and select last row for framebuffer check */
+    menu_layer_pad_bottom_enable(s_menu, true);
+    menu_layer_set_selected_index(s_menu, (MenuIndex){0u, 4u}, 0u, false);
+    layer_add_child(root, menu_layer_get_layer(s_menu));
+}
+
+int main(void) {
+    Window *w = window_create();
+    window_set_window_handlers(w, (WindowHandlers){.load = on_load});
+    window_stack_push(w, false);
+    app_event_loop();
+    menu_layer_destroy(s_menu);
+    window_destroy(w);
+    return s_rc;
+}
+"""
+        summary, frames = run_watchapp(c_src, app_name="MenuPadBottom", platform="basalt", max_frames=1)
+        self.assertEqual(summary.returncode, 0, summary.stderr)
+        self.assertIn("App exited cleanly (rc=0,", summary.stderr)
+        self.assertNotIn("(stub)", summary.stderr)
+        # Bottom-most row of viewport (y=165) must be Blue normal bg padding, while row 4 above it (y=140) is Red highlight!
+        self.assertEqual(display_px(frames[0], 72, 165, platform="basalt"), (0, 0, 255))
+        self.assertEqual(display_px(frames[0], 72, 140, platform="basalt"), (255, 0, 0))
+
+    def test_menu_layer_set_selected_index_invokes_selection_will_change(self) -> None:
+
+        c_src = r"""
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct { int16_t x; int16_t y; } GPoint;
+typedef struct { int16_t w; int16_t h; } GSize;
+typedef struct { GPoint origin; GSize size; } GRect;
+typedef struct Window Window;
+typedef struct Layer Layer;
+typedef struct MenuLayer MenuLayer;
+typedef struct GContext GContext;
+typedef struct { uint16_t section; uint16_t row; } MenuIndex;
+
+typedef struct {
+    uint16_t (*get_num_sections)(MenuLayer *, void *);
+    uint16_t (*get_num_rows)(MenuLayer *, uint16_t, void *);
+    int16_t  (*get_cell_height)(MenuLayer *, MenuIndex *, void *);
+    int16_t  (*get_header_height)(MenuLayer *, uint16_t, void *);
+    void     (*draw_row)(GContext *, const Layer *, MenuIndex *, void *);
+    void     (*draw_header)(GContext *, const Layer *, uint16_t, void *);
+    void     (*select_click)(MenuLayer *, MenuIndex *, void *);
+    void     (*select_long_click)(MenuLayer *, MenuIndex *, void *);
+    void     (*selection_changed)(MenuLayer *, MenuIndex, MenuIndex, void *);
+    int16_t  (*get_separator_height)(MenuLayer *, MenuIndex *, void *);
+    void     (*draw_separator)(GContext *, const Layer *, MenuIndex *, void *);
+    void     (*selection_will_change)(MenuLayer *, MenuIndex *, MenuIndex, void *);
+    void     (*draw_background)(GContext *, const Layer *, bool, void *);
+} MenuLayerCallbacks;
+
+extern MenuLayer *menu_layer_create(GRect frame);
+extern void menu_layer_destroy(MenuLayer *);
+extern void menu_layer_set_callbacks(MenuLayer *, void *, MenuLayerCallbacks);
+extern void menu_layer_set_selected_index(MenuLayer *, MenuIndex idx, uint8_t align, bool animated);
+extern MenuIndex menu_layer_get_selected_index(const MenuLayer *);
+
+static int s_will_cnt = 0;
+static int s_changed_cnt = 0;
+
+static uint16_t cb_num_rows(MenuLayer *ml, uint16_t sec, void *ctx) { (void)ml; (void)sec; (void)ctx; return 5u; }
+static void cb_will_change(MenuLayer *ml, MenuIndex *new_idx, MenuIndex old_idx, void *ctx) {
+    (void)ml; (void)ctx;
+    s_will_cnt++;
+    if (new_idx->row == 2u) {
+        new_idx->row = 3u; /* redirect (0,2) -> (0,3) */
+    } else if (new_idx->row == 1u) {
+        *new_idx = old_idx; /* veto (0,1) -> stay on old_idx */
+    }
+}
+static void cb_changed(MenuLayer *ml, MenuIndex new_idx, MenuIndex old_idx, void *ctx) {
+    (void)ml; (void)new_idx; (void)old_idx; (void)ctx;
+    s_changed_cnt++;
+}
+
+int main(void) {
+    MenuLayer *ml = menu_layer_create((GRect){{0, 0}, {144, 168}});
+    menu_layer_set_callbacks(ml, NULL, (MenuLayerCallbacks){
+        .get_num_rows = cb_num_rows,
+        .selection_will_change = cb_will_change,
+        .selection_changed = cb_changed,
+    });
+    menu_layer_set_selected_index(ml, (MenuIndex){0u, 2u}, 0u, false);
+    MenuIndex cur = menu_layer_get_selected_index(ml);
+    if (cur.row != 3u || s_will_cnt != 1 || s_changed_cnt != 1) { menu_layer_destroy(ml); return 1; }
+
+    menu_layer_set_selected_index(ml, (MenuIndex){0u, 1u}, 0u, false);
+    cur = menu_layer_get_selected_index(ml);
+    if (cur.row != 3u || s_will_cnt != 2 || s_changed_cnt != 1) { menu_layer_destroy(ml); return 2; }
+
+    menu_layer_destroy(ml);
+    return 0;
+}
+"""
+        summary, _ = run_watchapp(c_src, app_name="MenuWillChangeIndex", platform="basalt", max_frames=1)
+        self.assertEqual(summary.returncode, 0, summary.stderr)
+        self.assertIn("App exited cleanly (rc=0,", summary.stderr)
+        self.assertNotIn("(stub)", summary.stderr)
+
+    def test_action_bar_icon_changes_reconfigure_clicks(self) -> None:
+
+        c_src = r"""
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct { int16_t w; int16_t h; } GSize;
+typedef struct Window Window;
+typedef struct GBitmap GBitmap;
+typedef struct ActionBarLayer ActionBarLayer;
+typedef void *ClickRecognizerRef;
+typedef void (*ClickHandler)(ClickRecognizerRef, void *);
+typedef void (*ClickConfigProvider)(void *);
+typedef void (*WindowHandler)(Window *);
+typedef struct { WindowHandler load, appear, disappear, unload; } WindowHandlers;
+
+extern Window *window_create(void);
+extern void window_destroy(Window *);
+extern void window_set_window_handlers(Window *, WindowHandlers);
+extern void window_stack_push(Window *, bool);
+extern Window *window_stack_pop(bool);
+extern void window_single_click_subscribe(uint8_t button_id, ClickHandler handler);
+extern GBitmap *gbitmap_create_blank(GSize size, uint8_t format);
+extern void gbitmap_destroy(GBitmap *);
+extern void app_event_loop(void);
+
+extern ActionBarLayer *action_bar_layer_create(void);
+extern void action_bar_layer_destroy(ActionBarLayer *);
+extern void action_bar_layer_set_click_config_provider(ActionBarLayer *, ClickConfigProvider);
+extern void action_bar_layer_set_icon(ActionBarLayer *, uint8_t button_id, const GBitmap *);
+extern void action_bar_layer_set_icon_animated(ActionBarLayer *, uint8_t button_id, const GBitmap *, bool);
+extern void action_bar_layer_clear_icon(ActionBarLayer *, uint8_t button_id);
+extern void action_bar_layer_add_to_window(ActionBarLayer *, Window *);
+
+static ActionBarLayer *s_ab;
+static GBitmap *s_ic1;
+static GBitmap *s_ic2;
+static int s_cfg_calls = 0;
+static int s_mode = 0;
+static int s_handler_v1 = 0;
+static int s_handler_v2 = 0;
+
+static void on_select_v2(ClickRecognizerRef r, void *ctx) {
+    (void)r; (void)ctx;
+    s_handler_v2++;
+    action_bar_layer_clear_icon(s_ab, 2u /* SELECT */);
+    window_stack_pop(false);
+}
+
+static void on_select_v1(ClickRecognizerRef r, void *ctx) {
+    (void)r; (void)ctx;
+    s_handler_v1++;
+    s_mode = 1;
+    action_bar_layer_set_icon(s_ab, 2u /* SELECT */, s_ic2);
+}
+
+static void click_cfg(void *ctx) {
+    (void)ctx;
+    s_cfg_calls++;
+    window_single_click_subscribe(2u /* SELECT */, (s_mode == 0) ? on_select_v1 : on_select_v2);
+}
+
+static void on_load(Window *w) {
+    s_ic1 = gbitmap_create_blank((GSize){8, 8}, 1u);
+    s_ic2 = gbitmap_create_blank((GSize){8, 8}, 1u);
+    s_ab = action_bar_layer_create();
+    action_bar_layer_set_click_config_provider(s_ab, click_cfg);
+    action_bar_layer_add_to_window(s_ab, w);
+}
+
+static void on_appear(Window *w) {
+    (void)w;
+    /* Window is now on-screen: animated icon update must re-run click_cfg! */
+    action_bar_layer_set_icon_animated(s_ab, 2u /* SELECT */, s_ic1, false);
+}
+
+int main(void) {
+    Window *w = window_create();
+    window_set_window_handlers(w, (WindowHandlers){.load = on_load, .appear = on_appear});
+    window_stack_push(w, false);
+    app_event_loop();
+
+    action_bar_layer_destroy(s_ab);
+    gbitmap_destroy(s_ic1);
+    gbitmap_destroy(s_ic2);
+    window_destroy(w);
+    if (s_handler_v1 != 1 || s_handler_v2 != 1) return 10;
+    /* Expected >= 4 click_cfg calls: initial push + set_icon_animated + set_icon + clear_icon */
+    if (s_cfg_calls < 4) return 11;
+    return 0;
+}
+"""
+        summary, _ = run_watchapp(
+            c_src,
+            app_name="ActionBarIconReconfig",
+            platform="basalt",
+            max_frames=None,
+            inputs_per_frame={0: [b"S\n", b"S\n", b"Q\n"]},
+        )
+        self.assertEqual(summary.returncode, 0, summary.stderr)
+        self.assertIn("App exited cleanly (rc=0,", summary.stderr)
+        self.assertNotIn("(stub)", summary.stderr)
+
+    def test_rot_bitmap_layer_2bit_legacy_slot_remains_stubbed(self) -> None:
+
+        c_src = r"""
+#include <stdint.h>
+typedef struct RotBitmapLayer RotBitmapLayer;
+extern void rot_bitmap_layer_set_corner_clip_color_2bit(RotBitmapLayer *, int32_t);
+int main(void) {
+    rot_bitmap_layer_set_corner_clip_color_2bit((RotBitmapLayer *)0, 1);
+    return 0;
+}
+"""
+        summary, _ = run_watchapp(c_src, app_name="RotBitmap2BitStub", platform="basalt", max_frames=1)
+        self.assertEqual(summary.returncode, 0, summary.stderr)
+        self.assertIn("rot_bitmap_layer_set_corner_clip_color_2bit (stub)", summary.stderr)
 
 
 if __name__ == "__main__":

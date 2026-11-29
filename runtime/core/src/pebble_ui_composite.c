@@ -6,76 +6,6 @@
 #include "pebble_syscall_table_gen.h"
 
 /* =========================================================================
- * Lightweight System & Locale Services (Battery, Vibes, i18n)
- * ========================================================================= */
-
-typedef struct {
-    uint8_t charge_percent;
-    bool is_charging;
-    bool is_plugged;
-} pebble_battery_charge_state_t;
-
-typedef void (*pebble_battery_state_handler_t)(pebble_battery_charge_state_t charge);
-
-typedef struct {
-    const uint32_t *durations;
-    uint32_t num_segments;
-} pebble_vibe_pattern_t;
-
-_Static_assert(sizeof(pebble_battery_charge_state_t) == 3u, "BatteryChargeState must be 3 bytes");
-_Static_assert(sizeof(pebble_vibe_pattern_t) == 8u, "VibePattern must be 8 bytes");
-
-static pebble_battery_state_handler_t g_battery_handler;
-
-static pebble_battery_charge_state_t shim_battery_state_service_peek(void) {
-    pebble_rt_record_syscall(PEBBLE_SYS_BATTERY_STATE_SERVICE_PEEK, true);
-    pebble_battery_charge_state_t st = {
-        .charge_percent = 100u,
-        .is_charging = false,
-        .is_plugged = false,
-    };
-    return st;
-}
-
-static void shim_battery_state_service_subscribe(pebble_battery_state_handler_t handler) {
-    pebble_rt_record_syscall(PEBBLE_SYS_BATTERY_STATE_SERVICE_SUBSCRIBE, true);
-    g_battery_handler = handler;
-}
-
-static void shim_battery_state_service_unsubscribe(void) {
-    pebble_rt_record_syscall(PEBBLE_SYS_BATTERY_STATE_SERVICE_UNSUBSCRIBE, true);
-    if (g_battery_handler != NULL) {
-        g_battery_handler = NULL;
-    }
-}
-
-static void shim_vibes_cancel(void) {
-    pebble_rt_record_syscall(PEBBLE_SYS_VIBES_CANCEL, true);
-}
-
-static void shim_vibes_short_pulse(void) {
-    pebble_rt_record_syscall(PEBBLE_SYS_VIBES_SHORT_PULSE, true);
-}
-
-static void shim_vibes_long_pulse(void) {
-    pebble_rt_record_syscall(PEBBLE_SYS_VIBES_LONG_PULSE, true);
-}
-
-static void shim_vibes_double_pulse(void) {
-    pebble_rt_record_syscall(PEBBLE_SYS_VIBES_DOUBLE_PULSE, true);
-}
-
-static void shim_vibes_enqueue_custom_pattern(pebble_vibe_pattern_t pattern) {
-    (void)pattern;
-    pebble_rt_record_syscall(PEBBLE_SYS_VIBES_ENQUEUE_CUSTOM_PATTERN, true);
-}
-
-static const char *shim_i18n_get_system_locale(void) {
-    pebble_rt_record_syscall(PEBBLE_SYS_I18N_GET_SYSTEM_LOCALE, true);
-    return "en_US";
-}
-
-/* =========================================================================
  * StatusBarLayer & window_set_status_bar_icon (8 syscalls)
  * ========================================================================= */
 
@@ -399,6 +329,7 @@ static void action_bar_set_icon_common(
         return;
     }
     d->icons[slot] = icon;
+    action_bar_sync_window_clicks(ab);
     pebble_ui_mark_dirty();
 }
 
@@ -544,17 +475,21 @@ static int16_t rot_bitmap_calc_dim(const pebble_gbitmap_t *bitmap, pebble_gpoint
     return (int16_t)dim;
 }
 
+typedef struct {
+    pebble_gpoint_t src_ic;
+    pebble_gpoint_t dest_ic;
+    int32_t rotation;
+    uint8_t comp;
+    bool fill_oob;
+    pebble_gcolor8_t oob_color;
+    pebble_grect_t oob_bounds;
+} pebble_rot_draw_params_t;
+
 static void draw_rotated_bitmap_internal(
     pebble_gcontext_t *ctx,
     const pebble_gbitmap_t *src,
-    pebble_gpoint_t src_ic,
-    int32_t rotation,
-    pebble_gpoint_t dest_ic,
-    uint8_t comp,
-    bool fill_oob,
-    pebble_gcolor8_t oob_color,
-    pebble_grect_t oob_bounds) {
-    if (ctx == NULL || src == NULL || src->addr == NULL ||
+    const pebble_rot_draw_params_t *p) {
+    if (ctx == NULL || src == NULL || p == NULL || src->addr == NULL ||
         src->bounds.size.w <= 0 || src->bounds.size.h <= 0) {
         return;
     }
@@ -570,8 +505,8 @@ static void draw_rotated_bitmap_internal(
     int32_t clip_min_y = (int32_t)st.clip.origin.y - (int32_t)st.origin.y;
     int32_t clip_max_y = clip_min_y + (int32_t)st.clip.size.h - 1;
 
-    int32_t s = pebble_sin_lookup_internal(rotation);
-    int32_t c = pebble_cos_lookup_internal(rotation);
+    int32_t s = pebble_sin_lookup_raw(p->rotation);
+    int32_t c = pebble_cos_lookup_raw(p->rotation);
     int32_t bw = (int32_t)src->bounds.size.w;
     int32_t bh = (int32_t)src->bounds.size.h;
     int32_t bx = (int32_t)src->bounds.origin.x;
@@ -582,18 +517,18 @@ static void draw_rotated_bitmap_internal(
     int32_t min_y = 0;
     int32_t max_y = -1;
 
-    if (fill_oob) {
-        min_x = (int32_t)oob_bounds.origin.x;
-        max_x = (int32_t)oob_bounds.origin.x + (int32_t)oob_bounds.size.w - 1;
-        min_y = (int32_t)oob_bounds.origin.y;
-        max_y = (int32_t)oob_bounds.origin.y + (int32_t)oob_bounds.size.h - 1;
+    if (p->fill_oob) {
+        min_x = (int32_t)p->oob_bounds.origin.x;
+        max_x = (int32_t)p->oob_bounds.origin.x + (int32_t)p->oob_bounds.size.w - 1;
+        min_y = (int32_t)p->oob_bounds.origin.y;
+        max_y = (int32_t)p->oob_bounds.origin.y + (int32_t)p->oob_bounds.size.h - 1;
     } else {
         /* Forward-transform the 4 source corners to obtain a tight destination bbox. */
-        int32_t scx[4] = {-src_ic.x, bw - 1 - src_ic.x, -src_ic.x, bw - 1 - src_ic.x};
-        int32_t scy[4] = {-src_ic.y, -src_ic.y, bh - 1 - src_ic.y, bh - 1 - src_ic.y};
+        int32_t scx[4] = {-p->src_ic.x, bw - 1 - p->src_ic.x, -p->src_ic.x, bw - 1 - p->src_ic.x};
+        int32_t scy[4] = {-p->src_ic.y, -p->src_ic.y, bh - 1 - p->src_ic.y, bh - 1 - p->src_ic.y};
         for (int32_t i = 0; i < 4; ++i) {
-            int32_t rx = (int32_t)dest_ic.x + div_round_65536(scx[i] * c - scy[i] * s);
-            int32_t ry = (int32_t)dest_ic.y + div_round_65536(scx[i] * s + scy[i] * c);
+            int32_t rx = (int32_t)p->dest_ic.x + div_round_65536(scx[i] * c - scy[i] * s);
+            int32_t ry = (int32_t)p->dest_ic.y + div_round_65536(scx[i] * s + scy[i] * c);
             if (i == 0 || rx < min_x) min_x = rx;
             if (i == 0 || rx > max_x) max_x = rx;
             if (i == 0 || ry < min_y) min_y = ry;
@@ -611,20 +546,20 @@ static void draw_rotated_bitmap_internal(
     if (max_y > clip_max_y) max_y = clip_max_y;
 
     for (int32_t ly = min_y; ly <= max_y; ++ly) {
-        int32_t dy = ly - (int32_t)dest_ic.y;
+        int32_t dy = ly - (int32_t)p->dest_ic.y;
         int32_t dy_s = dy * s;
         int32_t dy_c = dy * c;
         for (int32_t lx = min_x; lx <= max_x; ++lx) {
-            int32_t dx = lx - (int32_t)dest_ic.x;
-            int32_t sx = (int32_t)src_ic.x + div_round_65536(dx * c + dy_s);
-            int32_t sy = (int32_t)src_ic.y + div_round_65536(-dx * s + dy_c);
+            int32_t dx = lx - (int32_t)p->dest_ic.x;
+            int32_t sx = (int32_t)p->src_ic.x + div_round_65536(dx * c + dy_s);
+            int32_t sy = (int32_t)p->src_ic.y + div_round_65536(-dx * s + dy_c);
             if (sx >= 0 && sx < bw && sy >= 0 && sy < bh) {
                 uint8_t argb = PEBBLE_GCOLOR_CLEAR;
-                if (pebble_bitmap_sample_pixel(src, bx + sx, by + sy, comp, &argb)) {
+                if (pebble_bitmap_sample_pixel(src, bx + sx, by + sy, p->comp, &argb)) {
                     pebble_gfx_plot_local(ctx, lx, ly, argb);
                 }
-            } else if (fill_oob) {
-                pebble_gfx_plot_local(ctx, lx, ly, oob_color.argb);
+            } else if (p->fill_oob) {
+                pebble_gfx_plot_local(ctx, lx, ly, p->oob_color.argb);
             }
         }
     }
@@ -637,21 +572,16 @@ static void rot_bitmap_update_proc(pebble_layer_t *layer, pebble_gcontext_t *ctx
         return;
     }
     pebble_grect_t bounds = pebble_layer_get_bounds_internal(layer);
-    pebble_gpoint_t dest_ic = {
-        .x = (int16_t)(bounds.size.w / 2),
-        .y = (int16_t)(bounds.size.h / 2),
+    pebble_rot_draw_params_t params = {
+        .src_ic = d->src_ic,
+        .dest_ic = {.x = (int16_t)(bounds.size.w / 2), .y = (int16_t)(bounds.size.h / 2)},
+        .rotation = d->rotation,
+        .comp = d->compositing_mode,
+        .fill_oob = (pebble_gcolor8_alpha(d->corner_clip_color) != 0u),
+        .oob_color = d->corner_clip_color,
+        .oob_bounds = bounds,
     };
-    bool fill_oob = (pebble_gcolor8_alpha(d->corner_clip_color) != 0u);
-    draw_rotated_bitmap_internal(
-        ctx,
-        d->bitmap,
-        d->src_ic,
-        d->rotation,
-        dest_ic,
-        d->compositing_mode,
-        fill_oob,
-        d->corner_clip_color,
-        bounds);
+    draw_rotated_bitmap_internal(ctx, d->bitmap, &params);
 }
 
 static pebble_rot_bitmap_layer_t *shim_rot_bitmap_layer_create(pebble_gbitmap_t *bitmap) {
@@ -699,17 +629,6 @@ static void shim_rot_bitmap_layer_set_corner_clip_color(
     pebble_rot_bitmap_data_t *d = (pebble_rot_bitmap_data_t *)pebble_layer_get_data_internal(rb);
     if (d != NULL) {
         d->corner_clip_color = color;
-        pebble_ui_mark_dirty();
-    }
-}
-
-static void shim_rot_bitmap_layer_set_corner_clip_color_2bit(
-    pebble_rot_bitmap_layer_t *rb,
-    int32_t color2) {
-    pebble_rt_record_syscall(PEBBLE_SYS_ROT_BITMAP_LAYER_SET_CORNER_CLIP_COLOR_2BIT, true);
-    pebble_rot_bitmap_data_t *d = (pebble_rot_bitmap_data_t *)pebble_layer_get_data_internal(rb);
-    if (d != NULL) {
-        d->corner_clip_color.argb = pebble_gcolor2_to_8(color2);
         pebble_ui_mark_dirty();
     }
 }
@@ -768,11 +687,16 @@ static void shim_graphics_draw_rotated_bitmap(
     if (ctx == NULL) {
         return;
     }
-    uint8_t comp = pebble_gfx_get_compositing_mode(ctx);
-    pebble_grect_t zero_rect = {{0, 0}, {0, 0}};
-    pebble_gcolor8_t clear_color = {.argb = PEBBLE_GCOLOR_CLEAR};
-    draw_rotated_bitmap_internal(
-        ctx, src, src_ic, rotation, dest_ic, comp, false, clear_color, zero_rect);
+    pebble_rot_draw_params_t params = {
+        .src_ic = src_ic,
+        .dest_ic = dest_ic,
+        .rotation = rotation,
+        .comp = pebble_gfx_get_compositing_mode(ctx),
+        .fill_oob = false,
+        .oob_color = {.argb = PEBBLE_GCOLOR_CLEAR},
+        .oob_bounds = {{0, 0}, {0, 0}},
+    };
+    draw_rotated_bitmap_internal(ctx, src, &params);
 }
 
 /* =========================================================================
@@ -781,6 +705,7 @@ static void shim_graphics_draw_rotated_bitmap(
 
 #define PEBBLE_MENU_CELL_BASIC_HEADER_HEIGHT 16
 #define PEBBLE_MENU_CELL_BASIC_CELL_HEIGHT 44
+#define PEBBLE_MENU_BOTTOM_PADDING 16
 #define PEBBLE_MENU_CELL_DATA_MAGIC 0x4D43454Cu
 
 enum {
@@ -994,7 +919,8 @@ static void menu_measure_and_locate(
     int32_t *total_h_out,
     int32_t *target_y_out,
     int32_t *target_h_out,
-    bool *found_out) {
+    bool *found_out,
+    bool *target_is_last_out) {
     pebble_layer_t *sl_layer = pebble_scroll_layer_get_layer_internal(ml->scroll_layer);
     pebble_grect_t sl_frame = pebble_layer_get_frame_internal(sl_layer);
     int32_t pad = menu_top_pad(ml, sl_frame.size.h);
@@ -1002,6 +928,8 @@ static void menu_measure_and_locate(
     bool found = false;
     int32_t ty = pad;
     int32_t th = 0;
+    int32_t last_s = -1;
+    int32_t last_r = -1;
 
     uint16_t n_sec = menu_get_num_sections(ml);
     for (uint16_t s = 0u; s < n_sec; ++s) {
@@ -1015,12 +943,16 @@ static void menu_measure_and_locate(
                 th = ch;
                 found = true;
             }
+            last_s = (int32_t)s;
+            last_r = (int32_t)r;
             y += ch;
             y += (int32_t)menu_get_separator_height(ml, idx);
         }
     }
 
-    int32_t bot_pad = pad;
+    int32_t bot_pad = ml->center_focused
+                          ? pad
+                          : ((ml->pad_bottom && y > pad) ? PEBBLE_MENU_BOTTOM_PADDING : 0);
     int32_t total = y + bot_pad;
     if (total < (int32_t)sl_frame.size.h) {
         total = (int32_t)sl_frame.size.h;
@@ -1032,6 +964,9 @@ static void menu_measure_and_locate(
     if (target_y_out != NULL) *target_y_out = ty;
     if (target_h_out != NULL) *target_h_out = th;
     if (found_out != NULL) *found_out = found;
+    if (target_is_last_out != NULL) {
+        *target_is_last_out = found && ((int32_t)target.section == last_s) && ((int32_t)target.row == last_r);
+    }
 }
 
 static void menu_sync_scroll_layout(pebble_menu_layer_t *ml, uint8_t align) {
@@ -1047,7 +982,8 @@ static void menu_sync_scroll_layout(pebble_menu_layer_t *ml, uint8_t align) {
     int32_t row_y = 0;
     int32_t row_h = 0;
     bool found = false;
-    menu_measure_and_locate(ml, ml->selection, &total_h, &row_y, &row_h, &found);
+    bool is_last = false;
+    menu_measure_and_locate(ml, ml->selection, &total_h, &row_y, &row_h, &found, &is_last);
 
     pebble_gsize_t csize = {.w = vw, .h = (int16_t)total_h};
     pebble_scroll_layer_set_content_size_internal(ml->scroll_layer, csize);
@@ -1064,13 +1000,15 @@ static void menu_sync_scroll_layout(pebble_menu_layer_t *ml, uint8_t align) {
     int32_t off_y = (int32_t)cur_off.y;
     int32_t view_top = -off_y;
     int32_t view_bot = view_top + (int32_t)vh;
+    int32_t extra_bot = (!ml->center_focused && ml->pad_bottom && is_last) ? PEBBLE_MENU_BOTTOM_PADDING : 0;
+    int32_t row_bot_edge = row_y + row_h + extra_bot;
 
     if (eff_align == PEBBLE_MENU_ROW_ALIGN_CENTER) {
         off_y = -((row_y + row_h / 2) - ((int32_t)vh / 2));
     } else if (eff_align == PEBBLE_MENU_ROW_ALIGN_TOP) {
         off_y = -row_y;
     } else if (eff_align == PEBBLE_MENU_ROW_ALIGN_BOTTOM) {
-        off_y = -(row_y + row_h - (int32_t)vh);
+        off_y = -(row_bot_edge - (int32_t)vh);
     } else {
         /* Edge-scrolling (MenuRowAlignNone) */
         if (row_y < view_top) {
@@ -1078,8 +1016,8 @@ static void menu_sync_scroll_layout(pebble_menu_layer_t *ml, uint8_t align) {
             if (ml->selection.section == 0u && ml->selection.row == 0u) {
                 off_y = 0;
             }
-        } else if (row_y + row_h > view_bot) {
-            off_y = -(row_y + row_h - (int32_t)vh);
+        } else if (row_bot_edge > view_bot) {
+            off_y = -(row_bot_edge - (int32_t)vh);
         }
     }
 
@@ -1099,6 +1037,27 @@ static void menu_layer_reload_data_internal(pebble_menu_layer_t *ml) {
     pebble_ui_mark_dirty();
 }
 
+static void menu_layer_commit_selection(
+    pebble_menu_layer_t *ml,
+    pebble_menu_index_t target,
+    uint8_t align) {
+    pebble_menu_index_t old = ml->selection;
+    if (ml->callbacks.selection_will_change != NULL &&
+        menu_index_compare_internal(&target, &old) != 0) {
+        ml->callbacks.selection_will_change(ml, &target, old, ml->callback_context);
+    }
+    if (!menu_is_valid_index(ml, target)) {
+        return;
+    }
+    bool changed = (menu_index_compare_internal(&target, &old) != 0);
+    ml->selection = target;
+    menu_sync_scroll_layout(ml, align);
+    if (changed && ml->callbacks.selection_changed != NULL) {
+        ml->callbacks.selection_changed(ml, ml->selection, old, ml->callback_context);
+    }
+    pebble_ui_mark_dirty();
+}
+
 static void menu_layer_set_selected_index_internal(
     pebble_menu_layer_t *ml,
     pebble_menu_index_t index,
@@ -1109,14 +1068,7 @@ static void menu_layer_set_selected_index_internal(
     if (!menu_clamp_index(ml, &index)) {
         return;
     }
-    pebble_menu_index_t old = ml->selection;
-    bool changed = (menu_index_compare_internal(&index, &old) != 0);
-    ml->selection = index;
-    menu_sync_scroll_layout(ml, align);
-    if (changed && ml->callbacks.selection_changed != NULL) {
-        ml->callbacks.selection_changed(ml, ml->selection, old, ml->callback_context);
-    }
-    pebble_ui_mark_dirty();
+    menu_layer_commit_selection(ml, index, align);
 }
 
 static bool menu_step_index(
@@ -1168,24 +1120,11 @@ static void menu_layer_set_selected_next_internal(
     if (ml == NULL) {
         return;
     }
-    pebble_menu_index_t old = ml->selection;
-    pebble_menu_index_t next = old;
-    if (!menu_step_index(ml, old, up, &next)) {
+    pebble_menu_index_t next = ml->selection;
+    if (!menu_step_index(ml, ml->selection, up, &next)) {
         return;
     }
-    if (ml->callbacks.selection_will_change != NULL) {
-        ml->callbacks.selection_will_change(ml, &next, old, ml->callback_context);
-    }
-    if (!menu_is_valid_index(ml, next)) {
-        return;
-    }
-    bool changed = (menu_index_compare_internal(&next, &old) != 0);
-    ml->selection = next;
-    menu_sync_scroll_layout(ml, align);
-    if (changed && ml->callbacks.selection_changed != NULL) {
-        ml->callbacks.selection_changed(ml, ml->selection, old, ml->callback_context);
-    }
-    pebble_ui_mark_dirty();
+    menu_layer_commit_selection(ml, next, align);
 }
 
 static void menu_up_click_handler(pebble_click_recognizer_ref_t rec, void *ctx) {
@@ -1248,6 +1187,45 @@ static void menu_layer_click_config_provider(void *ctx) {
     }
 }
 
+static void menu_set_cell_colors(pebble_gcontext_t *ctx, pebble_gcolor8_t bg, pebble_gcolor8_t fg) {
+    pebble_gfx_set_fill_color_internal(ctx, bg);
+    pebble_gfx_set_text_color_internal(ctx, fg);
+    pebble_gfx_set_stroke_color_internal(ctx, fg);
+}
+
+static bool menu_prepare_cell_context(
+    pebble_menu_layer_t *ml,
+    pebble_gcontext_t *ctx,
+    pebble_gpoint_t base_origin,
+    pebble_grect_t base_clip,
+    pebble_grect_t local_frame,
+    bool highlighted,
+    pebble_gcolor8_t bg,
+    pebble_gcolor8_t fg) {
+    pebble_grect_t screen_r = {
+        .origin = {
+            .x = (int16_t)(base_origin.x + local_frame.origin.x),
+            .y = (int16_t)(base_origin.y + local_frame.origin.y),
+        },
+        .size = local_frame.size,
+    };
+    pebble_grect_t cell_clip = pebble_rect_intersect(base_clip, screen_r);
+    if (cell_clip.size.w <= 0 || cell_clip.size.h <= 0) {
+        return false;
+    }
+    pebble_layer_set_frame_internal(ml->cell_layer, local_frame);
+    pebble_layer_set_bounds_internal(
+        ml->cell_layer, (pebble_grect_t){.origin = {0, 0}, .size = local_frame.size});
+    pebble_menu_cell_data_t *cell_data =
+        (pebble_menu_cell_data_t *)pebble_layer_get_data_internal(ml->cell_layer);
+    if (cell_data != NULL) {
+        cell_data->is_highlighted = highlighted;
+    }
+    pebble_gfx_set_layer_transform(ctx, screen_r.origin, cell_clip);
+    menu_set_cell_colors(ctx, bg, fg);
+    return true;
+}
+
 static void menu_content_update_proc(pebble_layer_t *layer, pebble_gcontext_t *ctx) {
     const pebble_menu_content_data_t *cd =
         (const pebble_menu_content_data_t *)pebble_layer_get_data_internal(layer);
@@ -1270,9 +1248,6 @@ static void menu_content_update_proc(pebble_layer_t *layer, pebble_gcontext_t *c
         return;
     }
 
-    pebble_menu_cell_data_t *cell_data =
-        (pebble_menu_cell_data_t *)pebble_layer_get_data_internal(ml->cell_layer);
-
     /* Fill menu background across the visible clip area. */
     pebble_grect_t bg_local = {
         .origin = {
@@ -1282,21 +1257,10 @@ static void menu_content_update_proc(pebble_layer_t *layer, pebble_gcontext_t *c
         .size = base_clip.size,
     };
     if (ml->callbacks.draw_background != NULL) {
-        pebble_layer_set_frame_internal(ml->cell_layer, bg_local);
-        pebble_layer_set_bounds_internal(
-            ml->cell_layer, (pebble_grect_t){.origin = {0, 0}, .size = bg_local.size});
-        if (cell_data != NULL) cell_data->is_highlighted = false;
-        pebble_gfx_set_layer_transform(
-            ctx,
-            (pebble_gpoint_t){
-                .x = (int16_t)(base_origin.x + bg_local.origin.x),
-                .y = (int16_t)(base_origin.y + bg_local.origin.y),
-            },
-            base_clip);
-        pebble_gfx_set_fill_color_internal(ctx, ml->normal_bg);
-        pebble_gfx_set_text_color_internal(ctx, ml->normal_fg);
-        pebble_gfx_set_stroke_color_internal(ctx, ml->normal_fg);
-        ml->callbacks.draw_background(ctx, ml->cell_layer, false, ml->callback_context);
+        if (menu_prepare_cell_context(
+                ml, ctx, base_origin, base_clip, bg_local, false, ml->normal_bg, ml->normal_fg)) {
+            ml->callbacks.draw_background(ctx, ml->cell_layer, false, ml->callback_context);
+        }
     } else if (pebble_gcolor8_alpha(ml->normal_bg) != 0u) {
         pebble_gfx_fill_box_internal(ctx, bg_local, ml->normal_bg);
     }
@@ -1307,23 +1271,9 @@ static void menu_content_update_proc(pebble_layer_t *layer, pebble_gcontext_t *c
     for (uint16_t s = 0u; s < n_sec; ++s) {
         int16_t hh = menu_get_header_height(ml, s);
         if (hh > 0 && ml->callbacks.draw_header != NULL) {
-            pebble_grect_t screen_r = {
-                .origin = {.x = base_origin.x, .y = (int16_t)(base_origin.y + y)},
-                .size = {.w = vw, .h = hh},
-            };
-            pebble_grect_t cell_clip = pebble_rect_intersect(base_clip, screen_r);
-            if (cell_clip.size.w > 0 && cell_clip.size.h > 0) {
-                pebble_layer_set_frame_internal(
-                    ml->cell_layer,
-                    (pebble_grect_t){.origin = {0, (int16_t)y}, .size = {vw, hh}});
-                pebble_layer_set_bounds_internal(
-                    ml->cell_layer,
-                    (pebble_grect_t){.origin = {0, 0}, .size = {vw, hh}});
-                if (cell_data != NULL) cell_data->is_highlighted = false;
-                pebble_gfx_set_layer_transform(ctx, screen_r.origin, cell_clip);
-                pebble_gfx_set_fill_color_internal(ctx, ml->normal_bg);
-                pebble_gfx_set_text_color_internal(ctx, ml->normal_fg);
-                pebble_gfx_set_stroke_color_internal(ctx, ml->normal_fg);
+            pebble_grect_t hdr_r = {.origin = {0, (int16_t)y}, .size = {vw, hh}};
+            if (menu_prepare_cell_context(
+                    ml, ctx, base_origin, base_clip, hdr_r, false, ml->normal_bg, ml->normal_fg)) {
                 ml->callbacks.draw_header(ctx, ml->cell_layer, s, ml->callback_context);
             }
         }
@@ -1335,37 +1285,17 @@ static void menu_content_update_proc(pebble_layer_t *layer, pebble_gcontext_t *c
             int16_t ch = menu_get_cell_height(ml, idx);
             bool hl = (s == ml->selection.section && r == ml->selection.row);
             if (ch > 0 && ml->callbacks.draw_row != NULL) {
-                pebble_grect_t screen_r = {
-                    .origin = {.x = base_origin.x, .y = (int16_t)(base_origin.y + y)},
-                    .size = {.w = vw, .h = ch},
-                };
-                pebble_grect_t cell_clip = pebble_rect_intersect(base_clip, screen_r);
-                if (cell_clip.size.w > 0 && cell_clip.size.h > 0) {
-                    pebble_layer_set_frame_internal(
-                        ml->cell_layer,
-                        (pebble_grect_t){.origin = {0, (int16_t)y}, .size = {vw, ch}});
-                    pebble_layer_set_bounds_internal(
-                        ml->cell_layer,
-                        (pebble_grect_t){.origin = {0, 0}, .size = {vw, ch}});
-                    if (cell_data != NULL) cell_data->is_highlighted = hl;
-                    pebble_gfx_set_layer_transform(ctx, screen_r.origin, cell_clip);
-
-                    pebble_gcolor8_t bg = hl ? ml->highlight_bg : ml->normal_bg;
-                    pebble_gcolor8_t fg = hl ? ml->highlight_fg : ml->normal_fg;
-
+                pebble_grect_t row_r = {.origin = {0, (int16_t)y}, .size = {vw, ch}};
+                pebble_gcolor8_t bg = hl ? ml->highlight_bg : ml->normal_bg;
+                pebble_gcolor8_t fg = hl ? ml->highlight_fg : ml->normal_fg;
+                if (menu_prepare_cell_context(ml, ctx, base_origin, base_clip, row_r, hl, bg, fg)) {
                     if (ml->callbacks.draw_background != NULL) {
-                        pebble_gfx_set_fill_color_internal(ctx, bg);
-                        pebble_gfx_set_text_color_internal(ctx, fg);
-                        pebble_gfx_set_stroke_color_internal(ctx, fg);
                         ml->callbacks.draw_background(ctx, ml->cell_layer, hl, ml->callback_context);
                     } else if (pebble_gcolor8_alpha(bg) != 0u) {
                         pebble_gfx_fill_box_internal(
                             ctx, (pebble_grect_t){.origin = {0, 0}, .size = {vw, ch}}, bg);
                     }
-
-                    pebble_gfx_set_fill_color_internal(ctx, bg);
-                    pebble_gfx_set_text_color_internal(ctx, fg);
-                    pebble_gfx_set_stroke_color_internal(ctx, fg);
+                    menu_set_cell_colors(ctx, bg, fg);
                     ml->callbacks.draw_row(ctx, ml->cell_layer, &idx, ml->callback_context);
                 }
             }
@@ -1373,23 +1303,9 @@ static void menu_content_update_proc(pebble_layer_t *layer, pebble_gcontext_t *c
 
             int16_t sh = menu_get_separator_height(ml, idx);
             if (sh > 0 && ml->callbacks.draw_separator != NULL) {
-                pebble_grect_t screen_r = {
-                    .origin = {.x = base_origin.x, .y = (int16_t)(base_origin.y + y)},
-                    .size = {.w = vw, .h = sh},
-                };
-                pebble_grect_t cell_clip = pebble_rect_intersect(base_clip, screen_r);
-                if (cell_clip.size.w > 0 && cell_clip.size.h > 0) {
-                    pebble_layer_set_frame_internal(
-                        ml->cell_layer,
-                        (pebble_grect_t){.origin = {0, (int16_t)y}, .size = {vw, sh}});
-                    pebble_layer_set_bounds_internal(
-                        ml->cell_layer,
-                        (pebble_grect_t){.origin = {0, 0}, .size = {vw, sh}});
-                    if (cell_data != NULL) cell_data->is_highlighted = false;
-                    pebble_gfx_set_layer_transform(ctx, screen_r.origin, cell_clip);
-                    pebble_gfx_set_fill_color_internal(ctx, ml->normal_bg);
-                    pebble_gfx_set_text_color_internal(ctx, ml->normal_fg);
-                    pebble_gfx_set_stroke_color_internal(ctx, ml->normal_fg);
+                pebble_grect_t sep_r = {.origin = {0, (int16_t)y}, .size = {vw, sh}};
+                if (menu_prepare_cell_context(
+                        ml, ctx, base_origin, base_clip, sep_r, false, ml->normal_bg, ml->normal_fg)) {
                     ml->callbacks.draw_separator(ctx, ml->cell_layer, &idx, ml->callback_context);
                 }
             }
@@ -1689,7 +1605,7 @@ static void shim_menu_layer_pad_bottom_enable(pebble_menu_layer_t *ml, bool enab
     pebble_rt_record_syscall(PEBBLE_SYS_MENU_LAYER_PAD_BOTTOM_ENABLE, true);
     if (ml != NULL) {
         ml->pad_bottom = enable;
-        pebble_ui_mark_dirty();
+        menu_layer_reload_data_internal(ml);
     }
 }
 
@@ -1817,23 +1733,30 @@ static void simple_menu_draw_header(
     menu_cell_basic_header_draw_internal(ctx, cell_layer, sm->sections[section].title);
 }
 
+static const pebble_simple_menu_item_t *simple_menu_lookup_item(
+    const pebble_simple_menu_layer_t *sm,
+    const pebble_menu_index_t *cell_index) {
+    if (sm == NULL || sm->sections == NULL || cell_index == NULL ||
+        (int32_t)cell_index->section >= sm->num_sections) {
+        return NULL;
+    }
+    const pebble_simple_menu_section_t *sec = &sm->sections[cell_index->section];
+    if (sec->items == NULL || (uint32_t)cell_index->row >= sec->num_items) {
+        return NULL;
+    }
+    return &sec->items[cell_index->row];
+}
+
 static void simple_menu_draw_row(
     pebble_gcontext_t *ctx,
     const pebble_layer_t *cell_layer,
     pebble_menu_index_t *cell_index,
     void *cb_ctx) {
-    const pebble_simple_menu_layer_t *sm = (const pebble_simple_menu_layer_t *)cb_ctx;
-    if (sm == NULL || sm->sections == NULL || cell_index == NULL) {
+    const pebble_simple_menu_item_t *item =
+        simple_menu_lookup_item((const pebble_simple_menu_layer_t *)cb_ctx, cell_index);
+    if (item == NULL) {
         return;
     }
-    if ((int32_t)cell_index->section >= sm->num_sections) {
-        return;
-    }
-    const pebble_simple_menu_section_t *sec = &sm->sections[cell_index->section];
-    if (sec->items == NULL || (uint32_t)cell_index->row >= sec->num_items) {
-        return;
-    }
-    const pebble_simple_menu_item_t *item = &sec->items[cell_index->row];
     menu_cell_basic_draw_internal(ctx, cell_layer, item->title, item->subtitle, item->icon);
 }
 
@@ -1843,18 +1766,8 @@ static void simple_menu_select_click(
     void *ctx) {
     (void)ml;
     const pebble_simple_menu_layer_t *sm = (const pebble_simple_menu_layer_t *)ctx;
-    if (sm == NULL || sm->sections == NULL || cell_index == NULL) {
-        return;
-    }
-    if ((int32_t)cell_index->section >= sm->num_sections) {
-        return;
-    }
-    const pebble_simple_menu_section_t *sec = &sm->sections[cell_index->section];
-    if (sec->items == NULL || (uint32_t)cell_index->row >= sec->num_items) {
-        return;
-    }
-    const pebble_simple_menu_item_t *item = &sec->items[cell_index->row];
-    if (item->callback != NULL) {
+    const pebble_simple_menu_item_t *item = simple_menu_lookup_item(sm, cell_index);
+    if (item != NULL && item->callback != NULL) {
         item->callback((int)cell_index->row, sm->callback_context);
     }
 }
@@ -1950,30 +1863,10 @@ static pebble_menu_layer_t *shim_simple_menu_layer_get_menu_layer(pebble_simple_
 }
 
 /* =========================================================================
- * Module Lifecycle & Jump Table Registration
+ * Jump Table Registration
  * ========================================================================= */
 
-void pebble_ui_composite_reset(void) {
-    g_battery_handler = NULL;
-}
-
-void pebble_ui_composite_deinit(void) {
-    g_battery_handler = NULL;
-}
-
 void pebble_ui_composite_register_syscalls(void **table) {
-    table[PEBBLE_SYS_BATTERY_STATE_SERVICE_PEEK] = (void *)shim_battery_state_service_peek;
-    table[PEBBLE_SYS_BATTERY_STATE_SERVICE_SUBSCRIBE] = (void *)shim_battery_state_service_subscribe;
-    table[PEBBLE_SYS_BATTERY_STATE_SERVICE_UNSUBSCRIBE] = (void *)shim_battery_state_service_unsubscribe;
-
-    table[PEBBLE_SYS_VIBES_CANCEL] = (void *)shim_vibes_cancel;
-    table[PEBBLE_SYS_VIBES_SHORT_PULSE] = (void *)shim_vibes_short_pulse;
-    table[PEBBLE_SYS_VIBES_LONG_PULSE] = (void *)shim_vibes_long_pulse;
-    table[PEBBLE_SYS_VIBES_DOUBLE_PULSE] = (void *)shim_vibes_double_pulse;
-    table[PEBBLE_SYS_VIBES_ENQUEUE_CUSTOM_PATTERN] = (void *)shim_vibes_enqueue_custom_pattern;
-
-    table[PEBBLE_SYS_I18N_GET_SYSTEM_LOCALE] = (void *)shim_i18n_get_system_locale;
-
     table[PEBBLE_SYS_STATUS_BAR_LAYER_CREATE] = (void *)shim_status_bar_layer_create;
     table[PEBBLE_SYS_STATUS_BAR_LAYER_DESTROY] = (void *)shim_status_bar_layer_destroy;
     table[PEBBLE_SYS_STATUS_BAR_LAYER_GET_LAYER] = (void *)shim_status_bar_layer_get_layer;
@@ -2009,8 +1902,6 @@ void pebble_ui_composite_register_syscalls(void **table) {
     table[PEBBLE_SYS_ROT_BITMAP_LAYER_GET_LAYER] = (void *)shim_rot_bitmap_layer_get_layer;
     table[PEBBLE_SYS_ROT_BITMAP_LAYER_SET_CORNER_CLIP_COLOR] =
         (void *)shim_rot_bitmap_layer_set_corner_clip_color;
-    table[PEBBLE_SYS_ROT_BITMAP_LAYER_SET_CORNER_CLIP_COLOR_2BIT] =
-        (void *)shim_rot_bitmap_layer_set_corner_clip_color_2bit;
     table[PEBBLE_SYS_ROT_BITMAP_LAYER_SET_ANGLE] = (void *)shim_rot_bitmap_layer_set_angle;
     table[PEBBLE_SYS_ROT_BITMAP_LAYER_INCREMENT_ANGLE] =
         (void *)shim_rot_bitmap_layer_increment_angle;

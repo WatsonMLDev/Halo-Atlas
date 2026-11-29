@@ -26,6 +26,7 @@ PHASE_B_MODULES = (
     "pebble_pdc.c",
     "pebble_anim.c",
     "pebble_ui_composite.c",
+    "pebble_services.c",
 )
 
 
@@ -117,13 +118,10 @@ void probe_gfx_bitmap_stdlib(pebble_gcontext_t *ctx, const pebble_gbitmap_t *bmp
     orig.x = (int16_t)(orig.x + 4);
     pebble_gfx_set_origin_internal(ctx, orig);
 
-    pebble_gcolor8_t fc = pebble_gfx_get_fill_color(ctx);
-    pebble_gcolor8_t sc = pebble_gfx_get_stroke_color(ctx);
-    uint8_t sw = pebble_gfx_get_stroke_width(ctx);
-    pebble_gfx_set_fill_color_internal(ctx, fc);
-    pebble_gfx_set_stroke_color_internal(ctx, sc);
-    pebble_gfx_set_stroke_width_internal(ctx, 0u);
-    pebble_gfx_set_stroke_width_internal(ctx, sw);
+    pebble_gcolor8_t tc = pebble_gfx_get_text_color(ctx);
+    pebble_gfx_set_fill_color_internal(ctx, tc);
+    pebble_gfx_set_stroke_color_internal(ctx, tc);
+    pebble_gfx_set_text_color_internal(ctx, tc);
 
     pebble_gfx_draw_line_raw(ctx, 0, 0, 10, 10, 2u, PEBBLE_GCOLOR_WHITE);
     pebble_gfx_fill_circle_raw(ctx, 5, 5, 3, PEBBLE_GCOLOR_BLACK);
@@ -137,8 +135,8 @@ void probe_gfx_bitmap_stdlib(pebble_gcontext_t *ctx, const pebble_gbitmap_t *bmp
         pebble_gfx_plot_local(ctx, 0, 0, argb);
     }
 
-    int32_t s = pebble_sin_lookup_internal(0x4000);
-    int32_t c = pebble_cos_lookup_internal(0x4000);
+    int32_t s = pebble_sin_lookup_raw(0x4000);
+    int32_t c = pebble_cos_lookup_raw(0x4000);
     bool is24 = pebble_clock_is_24h_style_internal();
     pebble_tm_t tm_now;
     pebble_rt_epoch_to_tm(pebble_rt_current_epoch(), &tm_now);
@@ -205,12 +203,6 @@ static void dummy_click(pebble_click_recognizer_ref_t rec, void *ctx) {
 static void dummy_cfg(void *ctx) {
     pebble_ui_set_single_click_internal(PEBBLE_BUTTON_ID_SELECT, dummy_click, ctx);
     pebble_ui_set_long_click_internal(PEBBLE_BUTTON_ID_SELECT, 500u, dummy_click, NULL, ctx);
-    pebble_ui_set_button_context_internal(PEBBLE_BUTTON_ID_UP, ctx);
-}
-
-static void dummy_scroll_cb(pebble_scroll_layer_t *sl, void *ctx) {
-    (void)sl;
-    (void)ctx;
 }
 
 void probe_ui_seams(pebble_window_t *win, const pebble_gbitmap_t *icon) {
@@ -218,8 +210,7 @@ void probe_ui_seams(pebble_window_t *win, const pebble_gbitmap_t *icon) {
     pebble_layer_t *layer = pebble_layer_create_with_data_internal(frame, 16u);
     void *data = pebble_layer_get_data_internal(layer);
     pebble_layer_set_update_proc_internal(layer, dummy_update);
-    pebble_layer_set_clips_internal(layer, !pebble_layer_get_clips_internal(layer));
-    pebble_layer_set_hidden_internal(layer, !pebble_layer_get_hidden_internal(layer));
+    pebble_layer_set_clips_internal(layer, false);
     pebble_grect_t f = pebble_layer_get_frame_internal(layer);
     pebble_layer_set_frame_internal(layer, f);
     pebble_grect_t b = pebble_layer_get_bounds_internal(layer);
@@ -227,13 +218,10 @@ void probe_ui_seams(pebble_window_t *win, const pebble_gbitmap_t *icon) {
 
     pebble_layer_t *root = pebble_window_get_root_layer_internal(win);
     pebble_layer_add_child_internal(root, layer);
-    (void)pebble_layer_get_window_internal(layer);
     pebble_layer_remove_from_parent_internal(layer);
     pebble_layer_destroy_internal(layer);
 
-    (void)pebble_window_get_fullscreen_internal(win);
     pebble_window_set_status_bar_icon_internal(win, icon);
-    (void)pebble_window_get_status_bar_icon_internal(win);
     pebble_window_set_click_config_provider_internal(win, dummy_cfg, data, true);
     (void)pebble_window_get_click_config_provider_internal(win);
     pebble_ui_reconfigure_clicks_for_window(win);
@@ -242,25 +230,15 @@ void probe_ui_seams(pebble_window_t *win, const pebble_gbitmap_t *icon) {
     pebble_scroll_layer_t *sl = pebble_scroll_layer_create_internal(frame);
     pebble_layer_t *sl_layer = pebble_scroll_layer_get_layer_internal(sl);
     pebble_layer_add_child_internal(root, sl_layer);
-    pebble_scroll_layer_set_frame_internal(sl, frame);
     pebble_gsize_t sz = {100, 240};
     pebble_scroll_layer_set_content_size_internal(sl, sz);
-    sz = pebble_scroll_layer_get_content_size_internal(sl);
     pebble_gpoint_t off = {0, -20};
     pebble_scroll_layer_set_content_offset_internal(sl, off);
     off = pebble_scroll_layer_get_content_offset_internal(sl);
-    pebble_scroll_layer_callbacks_t cbs = {
-        .click_config_provider = dummy_cfg,
-        .content_offset_changed_handler = dummy_scroll_cb,
-    };
-    pebble_scroll_layer_set_callbacks_internal(sl, cbs);
-    pebble_scroll_layer_set_context_internal(sl, data);
-    pebble_scroll_layer_set_click_config_onto_window_internal(sl, win);
     pebble_layer_t *child = pebble_layer_create_with_data_internal(frame, 0u);
     pebble_scroll_layer_add_child_internal(sl, child);
     pebble_layer_destroy_internal(child);
     pebble_scroll_layer_destroy_internal(sl);
-    (void)sz;
     (void)off;
 }
 """
@@ -322,10 +300,16 @@ void probe_ui_seams(pebble_window_t *win, const pebble_gbitmap_t *icon) {
                 for line in subprocess.check_output(["llvm-nm", "--undefined-only", str(rt_obj)], text=True).splitlines()
                 if line.split()
             }
-            for prefix in ("pebble_pdc", "pebble_anim", "pebble_ui_composite"):
-                for suffix in ("reset", "deinit", "register_syscalls"):
-                    sym = f"{prefix}_{suffix}"
-                    self.assertIn(sym, rt_undef, f"pebble_runtime.c must invoke {sym}")
+            for sym in (
+                "pebble_pdc_register_syscalls",
+                "pebble_anim_reset",
+                "pebble_anim_deinit",
+                "pebble_anim_register_syscalls",
+                "pebble_ui_composite_register_syscalls",
+                "pebble_services_reset",
+                "pebble_services_register_syscalls",
+            ):
+                self.assertIn(sym, rt_undef, f"pebble_runtime.c must invoke {sym}")
 
     def test_public_graphics_stroke_width_zero_clamp_preserved_end_to_end(self) -> None:
         """Public graphics_context_set_stroke_width(ctx, 0) continues to clamp to 1 px for Watchapps."""

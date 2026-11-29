@@ -2,18 +2,11 @@
 
 from __future__ import annotations
 
-import pathlib
-import tempfile
 import unittest
-import zipfile
 
 import numpy as np
 
-from halo_atlas.runner import PebbleRunnerSession, RunnerOptions
-from tests.pbw_builder import build_pebble_app_bin
-
-REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-RUNNER_BIN = REPO_ROOT / "build" / "pebble-runner"
+from tests.watchapp_harness import run_watchapp
 
 ANIM_COMMON_HDR = r"""
 #include <stdbool.h>
@@ -200,31 +193,13 @@ def _run_watchapp(
     max_frames: int | None = None,
     on_frame_cb=None,
 ) -> tuple[object, list[np.ndarray]]:
-    app_bin = build_pebble_app_bin(ANIM_COMMON_HDR + "\n" + c_body, app_name=app_name)
-    frames: list[np.ndarray] = []
-
-    with tempfile.TemporaryDirectory() as tmp:
-        pbw_path = pathlib.Path(tmp) / f"{app_name}.pbw"
-        with zipfile.ZipFile(pbw_path, "w") as zf:
-            zf.writestr(f"{platform}/pebble-app.bin", app_bin)
-
-        sess_holder: list[PebbleRunnerSession] = []
-
-        def on_frame(rgb888: bytes) -> None:
-            arr = np.frombuffer(rgb888, dtype=np.uint8).reshape(256, 256, 3).copy()
-            frames.append(arr)
-            if on_frame_cb is not None:
-                on_frame_cb(sess_holder[0], len(frames), arr)
-
-        sess = PebbleRunnerSession(
-            pbw_path,
-            on_frame=on_frame,
-            options=RunnerOptions(platform=platform, max_frames=max_frames, trace=True),
-            runner_bin=RUNNER_BIN,
-        )
-        sess_holder.append(sess)
-        summary = sess.run()
-        return summary, frames
+    return run_watchapp(
+        ANIM_COMMON_HDR + "\n" + c_body,
+        app_name=app_name,
+        platform=platform,
+        max_frames=max_frames,
+        on_frame_cb=on_frame_cb,
+    )
 
 
 class AnimationEngineTests(unittest.TestCase):
@@ -1601,6 +1576,101 @@ int main(void) {
 }
 """
         summary, _frames = _run_watchapp(c_body, app_name="AnimEdgeCases")
+        self.assertEqual(summary.returncode, 0, summary.stderr)
+        self.assertIn("App exited cleanly (rc=0,", summary.stderr)
+        self.assertNotIn("(stub)", summary.stderr)
+
+    def test_play_count_zero_skips_setup_started_and_update(self) -> None:
+        """play_count=0 on basic, PropertyAnimation, and Sequence never fires setup, started, or update."""
+        c_body = r"""
+static int s_rc = 0;
+static int s_basic_setup = 0, s_basic_started = 0, s_basic_update = 0, s_basic_teardown = 0, s_basic_stopped = 0;
+static int s_prop_started = 0, s_prop_stopped = 0;
+static int16_t s_prop_val = 7;
+static int s_seq_started = 0, s_seq_stopped = 0, s_child_setup = 0, s_child_started = 0, s_child_update = 0;
+
+static void b_setup(Animation *a) { (void)a; s_basic_setup++; }
+static void b_upd(Animation *a, const AnimationProgress p) { (void)a; (void)p; s_basic_update++; }
+static void b_td(Animation *a) { (void)a; s_basic_teardown++; }
+static void b_start(Animation *a, void *ctx) { (void)a; (void)ctx; s_basic_started++; }
+static void b_stop(Animation *a, bool fin, void *ctx) { (void)a; (void)ctx; if (!fin) s_rc = 1; s_basic_stopped++; }
+static const AnimationImplementation s_basic_impl = { .setup = b_setup, .update = b_upd, .teardown = b_td };
+
+static void prop_set(void *subj, int16_t v) { *(int16_t *)subj = v; }
+static int16_t prop_get(void *subj) { return *(int16_t *)subj; }
+static void p_start(Animation *a, void *ctx) { (void)a; (void)ctx; s_prop_started++; }
+static void p_stop(Animation *a, bool fin, void *ctx) { (void)a; (void)ctx; if (!fin) s_rc = 2; s_prop_stopped++; }
+static const PropertyAnimationImplementation s_prop_impl = {
+    .base = { .update = (AnimationUpdateImplementation)property_animation_update_int16 },
+    .accessors = { .setter = { .int16 = prop_set }, .getter = { .int16 = prop_get } },
+};
+
+static void c_setup(Animation *a) { (void)a; s_child_setup++; }
+static void c_upd(Animation *a, const AnimationProgress p) { (void)a; (void)p; s_child_update++; }
+static void c_start(Animation *a, void *ctx) { (void)a; (void)ctx; s_child_started++; }
+static const AnimationImplementation s_child_impl = { .setup = c_setup, .update = c_upd };
+static void seq_start(Animation *a, void *ctx) { (void)a; (void)ctx; s_seq_started++; }
+static void seq_stop(Animation *a, bool fin, void *ctx) { (void)a; (void)ctx; if (!fin) s_rc = 3; s_seq_stopped++; }
+
+static Animation *s_a_basic = NULL;
+static Animation *s_a_prop = NULL;
+static Animation *s_a_seq = NULL;
+
+static void check_done(void *data) {
+    (void)data;
+    if (animation_is_scheduled(s_a_basic)) s_rc = 10;
+    if (animation_is_scheduled(s_a_prop)) s_rc = 11;
+    if (animation_is_scheduled(s_a_seq)) s_rc = 12;
+    window_stack_pop(false);
+}
+
+int main(void) {
+    Window *w = window_create();
+    window_stack_push(w, false);
+
+    s_a_basic = animation_create();
+    animation_set_duration(s_a_basic, 80u);
+    animation_set_play_count(s_a_basic, 0u);
+    animation_set_implementation(s_a_basic, &s_basic_impl);
+    animation_set_handlers(s_a_basic, (AnimationHandlers){ .started = b_start, .stopped = b_stop }, NULL);
+    if (animation_get_duration(s_a_basic, false, true) != 0u) return 20;
+    animation_schedule(s_a_basic);
+
+    int16_t from_v = 10, to_v = 99;
+    PropertyAnimation *pa = property_animation_create(&s_prop_impl, &s_prop_val, &from_v, &to_v);
+    s_a_prop = property_animation_get_animation(pa);
+    animation_set_duration(s_a_prop, 80u);
+    animation_set_play_count(s_a_prop, 0u);
+    animation_set_handlers(s_a_prop, (AnimationHandlers){ .started = p_start, .stopped = p_stop }, NULL);
+    animation_schedule(s_a_prop);
+
+    Animation *c1 = animation_create();
+    Animation *c2 = animation_create();
+    animation_set_duration(c1, 40u);
+    animation_set_duration(c2, 40u);
+    animation_set_implementation(c1, &s_child_impl);
+    animation_set_implementation(c2, &s_child_impl);
+    animation_set_handlers(c1, (AnimationHandlers){ .started = c_start }, NULL);
+    animation_set_handlers(c2, (AnimationHandlers){ .started = c_start }, NULL);
+    s_a_seq = animation_sequence_create(c1, c2, NULL);
+    animation_set_play_count(s_a_seq, 0u);
+    animation_set_handlers(s_a_seq, (AnimationHandlers){ .started = seq_start, .stopped = seq_stop }, NULL);
+    animation_schedule(s_a_seq);
+
+    app_timer_register(150u, check_done, NULL);
+    app_event_loop();
+    window_destroy(w);
+
+    if (s_rc != 0) return s_rc;
+    if (s_basic_setup != 0 || s_basic_started != 0 || s_basic_update != 0 || s_basic_teardown != 0) return 30;
+    if (s_basic_stopped != 1) return 31;
+    if (s_prop_started != 0 || s_prop_val != 7 || s_prop_stopped != 1) return 32;
+    if (s_seq_started != 0 || s_child_setup != 0 || s_child_started != 0 || s_child_update != 0) return 33;
+    if (s_seq_stopped != 1) return 34;
+    return 0;
+}
+"""
+        summary, _frames = _run_watchapp(c_body, app_name="AnimPlayCountZero")
         self.assertEqual(summary.returncode, 0, summary.stderr)
         self.assertIn("App exited cleanly (rc=0,", summary.stderr)
         self.assertNotIn("(stub)", summary.stderr)

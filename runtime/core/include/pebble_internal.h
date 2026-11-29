@@ -23,6 +23,21 @@ static inline uint32_t pebble_read_u32_le(const uint8_t *p) {
            ((uint32_t)p[2] << 16) |
            ((uint32_t)p[3] << 24);
 }
+
+static inline void pebble_memset_bytes(void *dst, uint8_t val, size_t len) {
+    uint8_t *p = (uint8_t *)dst;
+    for (size_t i = 0u; i < len; ++i) {
+        p[i] = val;
+    }
+}
+
+static inline void pebble_memcpy_bytes(void *dst, const void *src, size_t len) {
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    for (size_t i = 0u; i < len; ++i) {
+        d[i] = s[i];
+    }
+}
 const pebble_run_opts_t *pebble_rt_opts(void);
 const pebble_uuid_t *pebble_rt_app_uuid(void);
 uint64_t pebble_rt_mono_ms(void);
@@ -56,12 +71,6 @@ void pebble_app_free(void *ptr);
 int32_t pebble_sin_lookup_raw(int32_t angle);
 int32_t pebble_cos_lookup_raw(int32_t angle);
 int32_t pebble_atan2_lookup_raw(int16_t y, int16_t x);
-static inline int32_t pebble_sin_lookup_internal(int32_t angle) {
-    return pebble_sin_lookup_raw(angle);
-}
-static inline int32_t pebble_cos_lookup_internal(int32_t angle) {
-    return pebble_cos_lookup_raw(angle);
-}
 bool pebble_clock_is_24h_style_internal(void);
 size_t pebble_strftime_internal(char *s, size_t maxsize, const char *format, const pebble_tm_t *tm_p);
 
@@ -96,11 +105,7 @@ pebble_gpoint_t pebble_gfx_get_origin(const pebble_gcontext_t *ctx);
 void pebble_gfx_set_origin_internal(pebble_gcontext_t *ctx, pebble_gpoint_t origin);
 void pebble_gfx_fill_box_internal(pebble_gcontext_t *ctx, pebble_grect_t box, pebble_gcolor8_t color);
 void pebble_gfx_set_fill_color_internal(pebble_gcontext_t *ctx, pebble_gcolor8_t color);
-pebble_gcolor8_t pebble_gfx_get_fill_color(const pebble_gcontext_t *ctx);
 void pebble_gfx_set_stroke_color_internal(pebble_gcontext_t *ctx, pebble_gcolor8_t color);
-pebble_gcolor8_t pebble_gfx_get_stroke_color(const pebble_gcontext_t *ctx);
-void pebble_gfx_set_stroke_width_internal(pebble_gcontext_t *ctx, uint8_t stroke_width);
-uint8_t pebble_gfx_get_stroke_width(const pebble_gcontext_t *ctx);
 void pebble_gfx_set_text_color_internal(pebble_gcontext_t *ctx, pebble_gcolor8_t color);
 pebble_gcolor8_t pebble_gfx_get_text_color(const pebble_gcontext_t *ctx);
 pebble_grect_t pebble_gfx_push_box_clip(pebble_gcontext_t *ctx, pebble_grect_t local_box);
@@ -220,16 +225,10 @@ pebble_grect_t pebble_layer_get_bounds_internal(const pebble_layer_t *layer);
 void pebble_layer_set_bounds_internal(pebble_layer_t *layer, pebble_grect_t bounds);
 void pebble_layer_set_update_proc_internal(pebble_layer_t *layer, pebble_layer_update_proc_t proc);
 void pebble_layer_set_clips_internal(pebble_layer_t *layer, bool clips);
-bool pebble_layer_get_clips_internal(const pebble_layer_t *layer);
-void pebble_layer_set_hidden_internal(pebble_layer_t *layer, bool hidden);
-bool pebble_layer_get_hidden_internal(const pebble_layer_t *layer);
-pebble_window_t *pebble_layer_get_window_internal(const pebble_layer_t *layer);
 
 /* Window & click-configuration internal helpers */
 pebble_layer_t *pebble_window_get_root_layer_internal(const pebble_window_t *win);
-bool pebble_window_get_fullscreen_internal(const pebble_window_t *win);
 void pebble_window_set_status_bar_icon_internal(pebble_window_t *win, const pebble_gbitmap_t *icon);
-const pebble_gbitmap_t *pebble_window_get_status_bar_icon_internal(const pebble_window_t *win);
 void pebble_window_set_click_config_provider_internal(
     pebble_window_t *win,
     pebble_click_config_provider_t provider,
@@ -244,28 +243,20 @@ void pebble_ui_set_long_click_internal(
     pebble_click_handler_t down_h,
     pebble_click_handler_t up_h,
     void *context);
-void pebble_ui_set_button_context_internal(uint8_t button_id, void *context);
 
 /* ScrollLayer internal helpers */
 pebble_scroll_layer_t *pebble_scroll_layer_create_internal(pebble_grect_t frame);
 void pebble_scroll_layer_destroy_internal(pebble_scroll_layer_t *sl);
 pebble_layer_t *pebble_scroll_layer_get_layer_internal(pebble_scroll_layer_t *sl);
 void pebble_scroll_layer_add_child_internal(pebble_scroll_layer_t *sl, pebble_layer_t *child);
-void pebble_scroll_layer_set_frame_internal(pebble_scroll_layer_t *sl, pebble_grect_t frame);
 void pebble_scroll_layer_set_content_size_internal(pebble_scroll_layer_t *sl, pebble_gsize_t size);
-pebble_gsize_t pebble_scroll_layer_get_content_size_internal(const pebble_scroll_layer_t *sl);
 void pebble_scroll_layer_set_content_offset_internal(pebble_scroll_layer_t *sl, pebble_gpoint_t offset);
 pebble_gpoint_t pebble_scroll_layer_get_content_offset_internal(const pebble_scroll_layer_t *sl);
-void pebble_scroll_layer_set_callbacks_internal(
-    pebble_scroll_layer_t *sl,
-    pebble_scroll_layer_callbacks_t callbacks);
-void pebble_scroll_layer_set_context_internal(pebble_scroll_layer_t *sl, void *context);
-void pebble_scroll_layer_set_click_config_onto_window_internal(pebble_scroll_layer_t *sl, pebble_window_t *win);
 
 /* PDC vector graphics (GDrawCommand*) subsystem */
-void pebble_pdc_reset(void);
-void pebble_pdc_deinit(void);
 void pebble_pdc_register_syscalls(void **table);
+pebble_gdraw_command_image_t *pebble_pdc_image_create_from_buffer(const uint8_t *data, size_t len);
+pebble_gdraw_command_sequence_t *pebble_pdc_sequence_create_from_buffer(const uint8_t *data, size_t len);
 
 /* Cooperative Animation & PropertyAnimation subsystem */
 void pebble_anim_reset(void);
@@ -274,9 +265,11 @@ void pebble_anim_register_syscalls(void **table);
 void pebble_anim_on_loop_enter(uint64_t now_ms);
 void pebble_anim_process(uint64_t now_ms);
 
-/* Composite UI (MenuLayer, StatusBarLayer, ActionBarLayer, RotBitmapLayer) & services subsystem */
-void pebble_ui_composite_reset(void);
-void pebble_ui_composite_deinit(void);
+/* Composite UI (MenuLayer, StatusBarLayer, ActionBarLayer, RotBitmapLayer) subsystem */
 void pebble_ui_composite_register_syscalls(void **table);
+
+/* Lightweight system & locale services (Battery, Vibes, i18n) subsystem */
+void pebble_services_reset(void);
+void pebble_services_register_syscalls(void **table);
 
 #endif /* PEBBLE_INTERNAL_H */
