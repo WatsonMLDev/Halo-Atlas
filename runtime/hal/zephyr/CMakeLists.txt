@@ -43,6 +43,10 @@ set(PEBBLE_CORE_SRCS
 	"${HALO_ATLAS_ROOT}/runtime/core/src/pebble_dict.c"
 	"${HALO_ATLAS_ROOT}/runtime/core/src/pebble_app_message.c"
 	"${HALO_ATLAS_ROOT}/runtime/core/src/pebble_ui.c"
+	"${HALO_ATLAS_ROOT}/runtime/core/src/pebble_pdc.c"
+	"${HALO_ATLAS_ROOT}/runtime/core/src/pebble_anim.c"
+	"${HALO_ATLAS_ROOT}/runtime/core/src/pebble_ui_composite.c"
+	"${HALO_ATLAS_ROOT}/runtime/core/src/pebble_services.c"
 	"${PEBBLE_GEN_SRC}"
 )
 

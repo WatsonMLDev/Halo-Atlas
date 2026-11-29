@@ -38,14 +38,6 @@ struct pebble_bitmap_layer {
     uint8_t compositing_mode;
 };
 
-typedef struct pebble_scroll_layer pebble_scroll_layer_t;
-typedef void (*pebble_scroll_layer_cb_t)(pebble_scroll_layer_t *scroll_layer, void *context);
-
-typedef struct {
-    pebble_click_config_provider_t click_config_provider;
-    pebble_scroll_layer_cb_t content_offset_changed_handler;
-} pebble_scroll_layer_callbacks_t;
-
 struct pebble_scroll_layer {
     struct pebble_layer layer;
     struct pebble_layer content_sublayer;
@@ -63,6 +55,7 @@ struct pebble_window {
     void *click_config_context;
     bool has_click_config_context;
     void *user_data;
+    const pebble_gbitmap_t *status_bar_icon;
     bool is_loaded;
     bool fullscreen;
 };
@@ -137,6 +130,10 @@ static void reconfigure_clicks_for_top_window(void) {
 
 bool pebble_ui_has_windows(void) {
     return g_window_count > 0u;
+}
+
+void pebble_ui_mark_dirty(void) {
+    g_display_dirty = true;
 }
 
 void pebble_ui_reset(void) {
@@ -240,19 +237,9 @@ static void render_top_window(const pebble_hal_t *hal) {
     pebble_gfx_flush_to_halo(hal);
 }
 
-/* --- Layer syscalls --- */
+/* --- Layer internal helpers & syscalls --- */
 
-static pebble_layer_t *shim_layer_create(pebble_grect_t frame) {
-    pebble_rt_record_syscall(PEBBLE_SYS_LAYER_CREATE, true);
-    pebble_layer_t *layer = (pebble_layer_t *)pebble_app_calloc(1u, sizeof(pebble_layer_t));
-    if (layer != NULL) {
-        init_layer(layer, frame);
-    }
-    return layer;
-}
-
-static pebble_layer_t *shim_layer_create_with_data(pebble_grect_t frame, size_t data_size) {
-    pebble_rt_record_syscall(PEBBLE_SYS_LAYER_CREATE_WITH_DATA, true);
+pebble_layer_t *pebble_layer_create_with_data_internal(pebble_grect_t frame, size_t data_size) {
     size_t total = sizeof(pebble_layer_t) + data_size;
     pebble_layer_t *layer = (pebble_layer_t *)pebble_app_calloc(1u, total);
     if (layer != NULL) {
@@ -262,8 +249,7 @@ static pebble_layer_t *shim_layer_create_with_data(pebble_grect_t frame, size_t 
     return layer;
 }
 
-static void shim_layer_destroy(pebble_layer_t *layer) {
-    pebble_rt_record_syscall(PEBBLE_SYS_LAYER_DESTROY, true);
+void pebble_layer_destroy_internal(pebble_layer_t *layer) {
     if (layer == NULL) {
         return;
     }
@@ -272,8 +258,11 @@ static void shim_layer_destroy(pebble_layer_t *layer) {
     g_display_dirty = true;
 }
 
-static void shim_layer_add_child(pebble_layer_t *parent, pebble_layer_t *child) {
-    pebble_rt_record_syscall(PEBBLE_SYS_LAYER_ADD_CHILD, true);
+void *pebble_layer_get_data_internal(const pebble_layer_t *layer) {
+    return (layer != NULL) ? layer->extra_data : NULL;
+}
+
+void pebble_layer_add_child_internal(pebble_layer_t *parent, pebble_layer_t *child) {
     if (parent == NULL || child == NULL || parent == child) {
         return;
     }
@@ -286,6 +275,66 @@ static void shim_layer_add_child(pebble_layer_t *parent, pebble_layer_t *child) 
     *pp = child;
     propagate_window(child, parent->window);
     g_display_dirty = true;
+}
+
+void pebble_layer_remove_from_parent_internal(pebble_layer_t *child) {
+    detach_from_parent(child);
+    g_display_dirty = true;
+}
+
+pebble_grect_t pebble_layer_get_frame_internal(const pebble_layer_t *layer) {
+    pebble_grect_t empty = {{0, 0}, {0, 0}};
+    return (layer != NULL) ? layer->frame : empty;
+}
+
+void pebble_layer_set_frame_internal(pebble_layer_t *layer, pebble_grect_t frame) {
+    if (layer == NULL) return;
+    layer->frame = frame;
+    layer->bounds.size = frame.size;
+    g_display_dirty = true;
+}
+
+pebble_grect_t pebble_layer_get_bounds_internal(const pebble_layer_t *layer) {
+    pebble_grect_t empty = {{0, 0}, {0, 0}};
+    return (layer != NULL) ? layer->bounds : empty;
+}
+
+void pebble_layer_set_bounds_internal(pebble_layer_t *layer, pebble_grect_t bounds) {
+    if (layer == NULL) return;
+    layer->bounds = bounds;
+    g_display_dirty = true;
+}
+
+void pebble_layer_set_update_proc_internal(pebble_layer_t *layer, pebble_layer_update_proc_t proc) {
+    if (layer == NULL) return;
+    layer->update_proc = proc;
+    g_display_dirty = true;
+}
+
+void pebble_layer_set_clips_internal(pebble_layer_t *layer, bool clips) {
+    if (layer == NULL) return;
+    layer->clips = clips;
+    g_display_dirty = true;
+}
+
+static pebble_layer_t *shim_layer_create(pebble_grect_t frame) {
+    pebble_rt_record_syscall(PEBBLE_SYS_LAYER_CREATE, true);
+    return pebble_layer_create_with_data_internal(frame, 0u);
+}
+
+static pebble_layer_t *shim_layer_create_with_data(pebble_grect_t frame, size_t data_size) {
+    pebble_rt_record_syscall(PEBBLE_SYS_LAYER_CREATE_WITH_DATA, true);
+    return pebble_layer_create_with_data_internal(frame, data_size);
+}
+
+static void shim_layer_destroy(pebble_layer_t *layer) {
+    pebble_rt_record_syscall(PEBBLE_SYS_LAYER_DESTROY, true);
+    pebble_layer_destroy_internal(layer);
+}
+
+static void shim_layer_add_child(pebble_layer_t *parent, pebble_layer_t *child) {
+    pebble_rt_record_syscall(PEBBLE_SYS_LAYER_ADD_CHILD, true);
+    pebble_layer_add_child_internal(parent, child);
 }
 
 static void shim_layer_insert_below_sibling(pebble_layer_t *layer, pebble_layer_t *below) {
@@ -322,8 +371,7 @@ static void shim_layer_insert_above_sibling(pebble_layer_t *layer, pebble_layer_
 
 static void shim_layer_remove_from_parent(pebble_layer_t *child) {
     pebble_rt_record_syscall(PEBBLE_SYS_LAYER_REMOVE_FROM_PARENT, true);
-    detach_from_parent(child);
-    g_display_dirty = true;
+    pebble_layer_remove_from_parent_internal(child);
 }
 
 static void shim_layer_remove_child_layers(pebble_layer_t *parent) {
@@ -344,42 +392,32 @@ static void shim_layer_remove_child_layers(pebble_layer_t *parent) {
 
 static pebble_grect_t shim_layer_get_frame(const pebble_layer_t *layer) {
     pebble_rt_record_syscall(PEBBLE_SYS_LAYER_GET_FRAME, true);
-    pebble_grect_t empty = {{0, 0}, {0, 0}};
-    return (layer != NULL) ? layer->frame : empty;
+    return pebble_layer_get_frame_internal(layer);
 }
 
 static pebble_grect_t shim_layer_get_bounds(const pebble_layer_t *layer) {
     pebble_rt_record_syscall(PEBBLE_SYS_LAYER_GET_BOUNDS, true);
-    pebble_grect_t empty = {{0, 0}, {0, 0}};
-    return (layer != NULL) ? layer->bounds : empty;
+    return pebble_layer_get_bounds_internal(layer);
 }
 
 static pebble_grect_t shim_layer_get_unobstructed_bounds(const pebble_layer_t *layer) {
     pebble_rt_record_syscall(PEBBLE_SYS_LAYER_GET_UNOBSTRUCTED_BOUNDS, true);
-    pebble_grect_t empty = {{0, 0}, {0, 0}};
-    return (layer != NULL) ? layer->bounds : empty;
+    return pebble_layer_get_bounds_internal(layer);
 }
 
 static void shim_layer_set_frame(pebble_layer_t *layer, pebble_grect_t frame) {
     pebble_rt_record_syscall(PEBBLE_SYS_LAYER_SET_FRAME, true);
-    if (layer == NULL) return;
-    layer->frame = frame;
-    layer->bounds.size = frame.size;
-    g_display_dirty = true;
+    pebble_layer_set_frame_internal(layer, frame);
 }
 
 static void shim_layer_set_bounds(pebble_layer_t *layer, pebble_grect_t bounds) {
     pebble_rt_record_syscall(PEBBLE_SYS_LAYER_SET_BOUNDS, true);
-    if (layer == NULL) return;
-    layer->bounds = bounds;
-    g_display_dirty = true;
+    pebble_layer_set_bounds_internal(layer, bounds);
 }
 
 static void shim_layer_set_update_proc(pebble_layer_t *layer, pebble_layer_update_proc_t proc) {
     pebble_rt_record_syscall(PEBBLE_SYS_LAYER_SET_UPDATE_PROC, true);
-    if (layer == NULL) return;
-    layer->update_proc = proc;
-    g_display_dirty = true;
+    pebble_layer_set_update_proc_internal(layer, proc);
 }
 
 static void shim_layer_mark_dirty(pebble_layer_t *layer) {
@@ -402,9 +440,7 @@ static bool shim_layer_get_hidden(const pebble_layer_t *layer) {
 
 static void shim_layer_set_clips(pebble_layer_t *layer, bool clips) {
     pebble_rt_record_syscall(PEBBLE_SYS_LAYER_SET_CLIPS, true);
-    if (layer == NULL) return;
-    layer->clips = clips;
-    g_display_dirty = true;
+    pebble_layer_set_clips_internal(layer, clips);
 }
 
 static bool shim_layer_get_clips(const pebble_layer_t *layer) {
@@ -414,7 +450,7 @@ static bool shim_layer_get_clips(const pebble_layer_t *layer) {
 
 static void *shim_layer_get_data(const pebble_layer_t *layer) {
     pebble_rt_record_syscall(PEBBLE_SYS_LAYER_GET_DATA, true);
-    return (layer != NULL) ? layer->extra_data : NULL;
+    return pebble_layer_get_data_internal(layer);
 }
 
 static pebble_window_t *shim_layer_get_window(const pebble_layer_t *layer) {
@@ -683,9 +719,20 @@ static void shim_window_destroy(pebble_window_t *win) {
     pebble_app_free(win);
 }
 
+pebble_layer_t *pebble_window_get_root_layer_internal(const pebble_window_t *win) {
+    return (win != NULL) ? (pebble_layer_t *)&win->root_layer : NULL;
+}
+
+void pebble_window_set_status_bar_icon_internal(pebble_window_t *win, const pebble_gbitmap_t *icon) {
+    if (win != NULL) {
+        win->status_bar_icon = icon;
+        g_display_dirty = true;
+    }
+}
+
 static pebble_layer_t *shim_window_get_root_layer(const pebble_window_t *win) {
     pebble_rt_record_syscall(PEBBLE_SYS_WINDOW_GET_ROOT_LAYER, true);
-    return (win != NULL) ? (pebble_layer_t *)&win->root_layer : NULL;
+    return pebble_window_get_root_layer_internal(win);
 }
 
 static void shim_window_set_window_handlers(pebble_window_t *win, pebble_window_handlers_t handlers) {
@@ -750,6 +797,47 @@ static void set_click_config_common(
     if (g_window_count > 0u && g_window_stack[g_window_count - 1u] == win) {
         reconfigure_clicks_for_top_window();
     }
+}
+
+void pebble_window_set_click_config_provider_internal(
+    pebble_window_t *win,
+    pebble_click_config_provider_t provider,
+    void *context,
+    bool has_context) {
+    set_click_config_common(win, provider, context, has_context);
+}
+
+pebble_click_config_provider_t pebble_window_get_click_config_provider_internal(const pebble_window_t *win) {
+    return (win != NULL) ? win->click_config_provider : NULL;
+}
+
+void pebble_ui_reconfigure_clicks_for_window(pebble_window_t *win) {
+    if (win != NULL && g_window_count > 0u && g_window_stack[g_window_count - 1u] == win) {
+        reconfigure_clicks_for_top_window();
+    }
+}
+
+void pebble_ui_set_single_click_internal(uint8_t button_id, pebble_click_handler_t handler, void *context) {
+    if (!g_in_click_config || button_id >= PEBBLE_NUM_BUTTONS) {
+        return;
+    }
+    g_button_cfg[button_id].single_handler = handler;
+    g_button_cfg[button_id].context = context;
+}
+
+void pebble_ui_set_long_click_internal(
+    uint8_t button_id,
+    uint16_t delay_ms,
+    pebble_click_handler_t down_h,
+    pebble_click_handler_t up_h,
+    void *context) {
+    (void)delay_ms;
+    if (!g_in_click_config || button_id >= PEBBLE_NUM_BUTTONS || button_id == PEBBLE_BUTTON_ID_BACK) {
+        return;
+    }
+    g_button_cfg[button_id].long_down_handler = down_h;
+    g_button_cfg[button_id].long_up_handler = up_h;
+    g_button_cfg[button_id].context = context;
 }
 
 static void shim_window_set_click_config_provider(
@@ -1273,6 +1361,7 @@ static void shim_app_event_loop(void) {
     }
 
     pebble_app_message_on_loop_enter();
+    pebble_anim_on_loop_enter(pebble_rt_mono_ms());
 
     uint32_t frames = 0u;
     while (g_window_count > 0u) {
@@ -1307,6 +1396,11 @@ static void shim_app_event_loop(void) {
             goto exit_loop;
         }
 
+        pebble_anim_process(pebble_rt_mono_ms());
+        if (g_window_count == 0u) {
+            goto exit_loop;
+        }
+
         pebble_app_message_process(pebble_rt_mono_ms());
         if (g_window_count == 0u) {
             goto exit_loop;
@@ -1334,6 +1428,7 @@ static void shim_app_event_loop(void) {
 exit_loop:
     pebble_app_message_on_loop_exit();
     teardown_all_windows();
+    pebble_anim_reset();
     pebble_timer_reset();
     g_tick_units = 0u;
     g_tick_handler = NULL;
@@ -1381,8 +1476,7 @@ static void scroll_layer_set_offset_internal(pebble_scroll_layer_t *sl, pebble_g
     }
 }
 
-static pebble_scroll_layer_t *shim_scroll_layer_create(pebble_grect_t frame) {
-    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_CREATE, true);
+pebble_scroll_layer_t *pebble_scroll_layer_create_internal(pebble_grect_t frame) {
     pebble_scroll_layer_t *sl = (pebble_scroll_layer_t *)pebble_app_calloc(1u, sizeof(*sl));
     if (sl == NULL) {
         return NULL;
@@ -1400,8 +1494,7 @@ static pebble_scroll_layer_t *shim_scroll_layer_create(pebble_grect_t frame) {
     return sl;
 }
 
-static void shim_scroll_layer_destroy(pebble_scroll_layer_t *sl) {
-    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_DESTROY, true);
+void pebble_scroll_layer_destroy_internal(pebble_scroll_layer_t *sl) {
     if (sl == NULL) {
         return;
     }
@@ -1410,13 +1503,11 @@ static void shim_scroll_layer_destroy(pebble_scroll_layer_t *sl) {
     g_display_dirty = true;
 }
 
-static pebble_layer_t *shim_scroll_layer_get_layer(pebble_scroll_layer_t *sl) {
-    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_GET_LAYER, true);
+pebble_layer_t *pebble_scroll_layer_get_layer_internal(pebble_scroll_layer_t *sl) {
     return (sl != NULL) ? &sl->layer : NULL;
 }
 
-static void shim_scroll_layer_add_child(pebble_scroll_layer_t *sl, pebble_layer_t *child) {
-    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_ADD_CHILD, true);
+void pebble_scroll_layer_add_child_internal(pebble_scroll_layer_t *sl, pebble_layer_t *child) {
     if (sl == NULL || child == NULL || child == &sl->layer || child == &sl->content_sublayer) {
         return;
     }
@@ -1436,6 +1527,46 @@ static void shim_scroll_layer_add_child(pebble_scroll_layer_t *sl, pebble_layer_
     g_display_dirty = true;
 }
 
+void pebble_scroll_layer_set_content_size_internal(pebble_scroll_layer_t *sl, pebble_gsize_t size) {
+    if (sl == NULL) {
+        return;
+    }
+    sl->content_sublayer.frame.size = size;
+    sl->content_sublayer.bounds.size = size;
+    scroll_layer_set_offset_internal(sl, sl->content_sublayer.frame.origin);
+}
+
+void pebble_scroll_layer_set_content_offset_internal(pebble_scroll_layer_t *sl, pebble_gpoint_t offset) {
+    scroll_layer_set_offset_internal(sl, offset);
+}
+
+pebble_gpoint_t pebble_scroll_layer_get_content_offset_internal(const pebble_scroll_layer_t *sl) {
+    if (sl == NULL) {
+        return (pebble_gpoint_t){0, 0};
+    }
+    return sl->content_sublayer.frame.origin;
+}
+
+static pebble_scroll_layer_t *shim_scroll_layer_create(pebble_grect_t frame) {
+    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_CREATE, true);
+    return pebble_scroll_layer_create_internal(frame);
+}
+
+static void shim_scroll_layer_destroy(pebble_scroll_layer_t *sl) {
+    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_DESTROY, true);
+    pebble_scroll_layer_destroy_internal(sl);
+}
+
+static pebble_layer_t *shim_scroll_layer_get_layer(pebble_scroll_layer_t *sl) {
+    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_GET_LAYER, true);
+    return pebble_scroll_layer_get_layer_internal(sl);
+}
+
+static void shim_scroll_layer_add_child(pebble_scroll_layer_t *sl, pebble_layer_t *child) {
+    pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_ADD_CHILD, true);
+    pebble_scroll_layer_add_child_internal(sl, child);
+}
+
 static void shim_scroll_layer_set_frame(pebble_scroll_layer_t *sl, pebble_grect_t frame) {
     pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_SET_FRAME, true);
     if (sl == NULL) {
@@ -1448,12 +1579,7 @@ static void shim_scroll_layer_set_frame(pebble_scroll_layer_t *sl, pebble_grect_
 
 static void shim_scroll_layer_set_content_size(pebble_scroll_layer_t *sl, pebble_gsize_t size) {
     pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_SET_CONTENT_SIZE, true);
-    if (sl == NULL) {
-        return;
-    }
-    sl->content_sublayer.frame.size = size;
-    sl->content_sublayer.bounds.size = size;
-    scroll_layer_set_offset_internal(sl, sl->content_sublayer.frame.origin);
+    pebble_scroll_layer_set_content_size_internal(sl, size);
 }
 
 static pebble_gsize_t shim_scroll_layer_get_content_size(const pebble_scroll_layer_t *sl) {
@@ -1470,15 +1596,12 @@ static void shim_scroll_layer_set_content_offset(
     bool animated) {
     (void)animated;
     pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_SET_CONTENT_OFFSET, true);
-    scroll_layer_set_offset_internal(sl, offset);
+    pebble_scroll_layer_set_content_offset_internal(sl, offset);
 }
 
 static pebble_gpoint_t shim_scroll_layer_get_content_offset(pebble_scroll_layer_t *sl) {
     pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_GET_CONTENT_OFFSET, true);
-    if (sl == NULL) {
-        return (pebble_gpoint_t){0, 0};
-    }
-    return sl->content_sublayer.frame.origin;
+    return pebble_scroll_layer_get_content_offset_internal(sl);
 }
 
 static void shim_scroll_layer_set_callbacks(

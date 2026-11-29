@@ -161,8 +161,11 @@ typedef struct pebble_window pebble_window_t;
 typedef struct pebble_layer pebble_layer_t;
 typedef struct pebble_text_layer pebble_text_layer_t;
 typedef struct pebble_bitmap_layer pebble_bitmap_layer_t;
+typedef struct pebble_scroll_layer pebble_scroll_layer_t;
 typedef struct pebble_gcontext pebble_gcontext_t;
 typedef struct pebble_app_timer pebble_app_timer_t;
+typedef struct pebble_gdraw_command_image pebble_gdraw_command_image_t;
+typedef struct pebble_gdraw_command_sequence pebble_gdraw_command_sequence_t;
 typedef void *pebble_gfont_t;
 typedef void *pebble_click_recognizer_ref_t;
 
@@ -206,12 +209,20 @@ typedef struct {
     pebble_window_handler_t unload;
 } pebble_window_handlers_t;
 
+typedef void (*pebble_scroll_layer_cb_t)(pebble_scroll_layer_t *scroll_layer, void *context);
+
+typedef struct {
+    pebble_click_config_provider_t click_config_provider;
+    pebble_scroll_layer_cb_t content_offset_changed_handler;
+} pebble_scroll_layer_callbacks_t;
+
 _Static_assert(sizeof(pebble_gcolor8_t) == 1u, "GColor8 must be 1 byte");
 _Static_assert(sizeof(pebble_gpoint_t) == 4u, "GPoint must be 4 bytes");
 _Static_assert(sizeof(pebble_gsize_t) == 4u, "GSize must be 4 bytes");
 _Static_assert(sizeof(pebble_grect_t) == 8u, "GRect must be 8 bytes");
 _Static_assert(sizeof(pebble_gpath_t) == 16u, "GPath must be 16 bytes");
 _Static_assert(sizeof(pebble_window_handlers_t) == 16u, "WindowHandlers must be 16 bytes");
+_Static_assert(sizeof(pebble_scroll_layer_callbacks_t) == 2u * sizeof(void *), "ScrollLayerCallbacks size");
 _Static_assert(sizeof(pebble_gbitmap_data_row_info_t) == 8u, "GBitmapDataRowInfo must be 8 bytes");
 _Static_assert(offsetof(pebble_gbitmap_t, bounds) == 8u, "GBitmap.bounds legacy offset must be 8");
 

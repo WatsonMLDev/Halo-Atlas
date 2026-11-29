@@ -61,18 +61,6 @@ typedef struct {
 /* Single pointer in static .bss (4 bytes on ARM); state & buffers allocate transiently via HAL. */
 static pebble_app_msg_state_t *g_am;
 
-static void am_memset(uint8_t *dst, uint8_t val, size_t len) {
-    for (size_t i = 0u; i < len; ++i) {
-        dst[i] = val;
-    }
-}
-
-static void am_memcpy(uint8_t *dst, const uint8_t *src, size_t len) {
-    for (size_t i = 0u; i < len; ++i) {
-        dst[i] = src[i];
-    }
-}
-
 static bool am_memeq(const uint8_t *a, const uint8_t *b, size_t len) {
     for (size_t i = 0u; i < len; ++i) {
         if (a[i] != b[i]) {
@@ -97,7 +85,7 @@ static pebble_app_msg_state_t *ensure_state(void) {
     }
     g_am = (pebble_app_msg_state_t *)pebble_rt_alloc_data(sizeof(pebble_app_msg_state_t));
     if (g_am != NULL) {
-        am_memset((uint8_t *)g_am, 0u, sizeof(pebble_app_msg_state_t));
+        pebble_memset_bytes((uint8_t *)g_am, 0u, sizeof(pebble_app_msg_state_t));
     }
     return g_am;
 }
@@ -135,7 +123,7 @@ static bool send_app_run_state(uint8_t cmd) {
     am_write_be16(pkt, 17u);
     am_write_be16(pkt + 2u, PEBBLE_PROTO_EP_APP_RUN_STATE);
     pkt[4] = cmd;
-    am_memcpy(pkt + 5u, uuid->bytes, 16u);
+    pebble_memcpy_bytes(pkt + 5u, uuid->bytes, 16u);
     return hal->send_protocol_packet(hal->ctx, pkt, sizeof(pkt));
 }
 
@@ -177,8 +165,8 @@ static bool flush_queued_outbox(pebble_app_msg_state_t *am, uint64_t now_ms) {
     am_write_be16(am->proto_buf + 2u, PEBBLE_PROTO_EP_APP_MESSAGE);
     am->proto_buf[4] = PEBBLE_APP_MSG_CMD_PUSH;
     am->proto_buf[5] = tx_id;
-    am_memcpy(am->proto_buf + 6u, uuid->bytes, 16u);
-    am_memcpy(am->proto_buf + PEBBLE_APP_MSG_PROTO_OVERHEAD, am->outbox_buf, am->outbox_len);
+    pebble_memcpy_bytes(am->proto_buf + 6u, uuid->bytes, 16u);
+    pebble_memcpy_bytes(am->proto_buf + PEBBLE_APP_MSG_PROTO_OVERHEAD, am->outbox_buf, am->outbox_len);
 
     if (!hal->send_protocol_packet(hal->ctx, am->proto_buf, total_len)) {
         am->outbox_state = OUTBOX_FAIL_PENDING;
@@ -289,7 +277,7 @@ static void handle_inbound_packet(pebble_app_msg_state_t *am, const uint8_t *pkt
             return;
         }
 
-        am_memcpy(am->inbox_buf, dict_ptr, actual_len);
+        pebble_memcpy_bytes(am->inbox_buf, dict_ptr, actual_len);
         send_ack_nack(PEBBLE_APP_MSG_CMD_ACK, tx_id);
 
         (void)pebble_dict_read_begin_internal(&am->inbox_iter, am->inbox_buf, (uint16_t)actual_len);
@@ -654,7 +642,7 @@ static void shim_app_sync_init(
     if (s == NULL || buffer == NULL || buffer_size < 1u) {
         return;
     }
-    am_memset((uint8_t *)s, 0u, sizeof(*s));
+    pebble_memset_bytes((uint8_t *)s, 0u, sizeof(*s));
     s->buffer = buffer;
     s->buffer_size = buffer_size;
     s->callback.value_changed = tuple_changed_callback;

@@ -6,12 +6,6 @@
 #include "pebble_internal.h"
 #include "pebble_syscall_table_gen.h"
 
-static void dict_memcpy(uint8_t *dst, const uint8_t *src, size_t len) {
-    for (size_t i = 0u; i < len; ++i) {
-        dst[i] = src[i];
-    }
-}
-
 static bool dict_memeq(const uint8_t *a, const uint8_t *b, size_t len) {
     for (size_t i = 0u; i < len; ++i) {
         if (a[i] != b[i]) {
@@ -112,7 +106,7 @@ static uint32_t dict_write_tuple_raw(
     cur[4] = type;
     dict_write_u16_le(cur + 5u, length);
     if (length > 0u) {
-        dict_memcpy(cur + PEBBLE_TUPLE_HEADER_BYTES, data, length);
+        pebble_memcpy_bytes(cur + PEBBLE_TUPLE_HEADER_BYTES, data, length);
     }
 
     base[0] = (uint8_t)(base[0] + 1u);
@@ -444,7 +438,7 @@ uint32_t pebble_dict_merge_internal(
         return PEBBLE_DICT_MALLOC_FAILED;
     }
 
-    dict_memcpy(old_buf, (const uint8_t *)dest->dictionary, old_size);
+    pebble_memcpy_bytes(old_buf, (const uint8_t *)dest->dictionary, old_size);
 
     pebble_dict_iterator_t old_iter;
     pebble_dict_read_begin_internal(&old_iter, old_buf, (uint16_t)old_size);
@@ -496,7 +490,7 @@ uint32_t pebble_dict_merge_internal(
     }
 
     uint32_t merged_size = pebble_dict_write_end_internal(&merged_iter);
-    dict_memcpy((uint8_t *)dest->dictionary, merged_buf, merged_size);
+    pebble_memcpy_bytes((uint8_t *)dest->dictionary, merged_buf, merged_size);
     dest->end = (const uint8_t *)dest->dictionary + merged_size;
     dest->cursor = NULL;
     *dest_max_size_in_out = merged_size;
