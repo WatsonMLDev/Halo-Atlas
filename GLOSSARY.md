@@ -31,3 +31,11 @@ _Avoid_: sync buffer, state bridge
 **AppRunState**:
 A **Pebble Protocol** lifecycle signal announcing when a **Watchapp** starts or stops running to an attached companion client.
 _Avoid_: app lifecycle event, ready signal
+
+**Jump Table**:
+The fixed-slot PebbleOS function table patched into a **Watchapp** at load time so its SDK calls resolve to runtime services.
+_Avoid_: syscall vector, import table, shim array
+
+**PDC**:
+A Pebble Draw Command vector graphic resource representing either a single scalable vector image or a timed multi-frame vector animation.
+_Avoid_: vector icon file, draw list, SVG asset
