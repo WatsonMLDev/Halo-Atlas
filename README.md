@@ -12,14 +12,15 @@ For desktop development and visual verification, the exact same OS-agnostic C ru
 
 Pebble `.pbw` binaries are position-independent ARM Thumb-2 executables (`PBLAPP`) that call PebbleOS through an indirect function-pointer jump table (`pbl_table_addr`) rather than hardware `SVC` traps. Halo-Atlas implements:
 
-1. **PBLAPP PIE Loader** (`runtime/core/src/pebble_loader.c`): Validates `PebbleProcessInfo` (struct v8.x–v16.x), copies code/data into executable RAM, zeroes `.bss`, applies 32-bit relocations, patches `pbl_table_addr`, flushes caches, and enters `main()` in Thumb mode.
-2. **Generated 663-Symbol PebbleOS Jump Table** (`tools/gen_syscall_table.py`): Parses `third_party/pebble_sdk/libpebble.a` to generate the exact 677-slot syscall dispatch table with safe logging stubs for unimplemented entries.
+1. **PBLAPP PIE Loader** (`runtime/core/src/pebble_loader.c`): Validates `PebbleProcessInfo` (struct v8.x–v16.x), extracts app UUID/metadata, copies code/data into executable RAM, zeroes `.bss`, applies 32-bit relocations, patches `pbl_table_addr`, flushes caches, and enters `main()` in Thumb mode.
+2. **Generated 663-Symbol PebbleOS Jump Table** (`tools/gen_syscall_table.py`): Parses `third_party/pebble_sdk/libpebble.a` to generate the exact 677-slot **Jump Table** with safe logging stubs for unimplemented entries.
 3. **OS-Agnostic PebbleOS Core** (`runtime/core/`): Zero Linux, POSIX, or Zephyr headers — compiles cleanly with `-ffreestanding -nostdinc` for both ARMv7VE (`qemu-arm-static`) and Cortex-M55 (`-mcpu=cortex-m55 -mfloat-abi=hard`):
-   - **Graphics & UI:** `Window`, `Layer`, `TextLayer`, `BitmapLayer`, `GContext`, `GPath`, `GColor8` (`ARGB2222` → Halo RGB888), direct framebuffer capture, `gabbro` (260×260 → 2px crop) & `chalk` (180×180 centered) mapping.
+   - **Graphics, PDC Vector Icons, & Composite UI:** `Window`, `Layer`, `TextLayer`, `BitmapLayer`, `RotBitmapLayer` (`+ graphics_draw_rotated_bitmap`), `ScrollLayer`, `MenuLayer`, `SimpleMenuLayer`, `StatusBarLayer`, `ActionBarLayer`, `GContext`, `GPath`, **PDC** vector images & sequences (`GDrawCommand*`, `PDCI`/`PDCS`), `GColor8` (`ARGB2222` → Halo RGB888), direct framebuffer capture, `gabbro` (260×260 → 2px crop) & `chalk` (180×180 centered) mapping.
+   - **Cooperative Animations:** Generational SDK 3+ `Animation` & `PropertyAnimation` engine (~30 FPS cooperative stepping, integer fixed-point & custom easing curves, `Sequence`/`Spawn` composites, `animation_clone()`, and `Layer` frame/bounds/scalar/point/rect/color interpolators).
    - **Resources & Fonts:** `.pbpack` resource reader, PBI & PNG (zlib/DEFLATE + filtering + palette/transparency) decoder, authentic Pebble PFO v2/v3 RLE4 custom fonts + bundled fallback font.
-   - **Events, Timers, & Persistence:** `app_event_loop`, `tick_timer_service`, `app_timer_*`, click config (`SINGLE`/`LONG`/`MULTI` + `BACK`), `accel_tap_service`, and per-app `persist_*` key-value storage.
-4. **Thin Platform HAL (`pebble_hal_t`)** (`runtime/hal/`):
-   - **`runtime/hal/posix_arm/`**: Linux ARMv7/QEMU user-mode runner wired to Halo's verbatim `canvas.c` (`CONFIG_CANVAS_ROTATE_90`) and bridged to `HaloEmulator` via `frame.pebble.run()`.
+   - **AppMessage, Companion Protocol, Events, & Services:** **Dictionary**, **AppSync**, and **AppMessage** (`0x0030`) + **AppRunState** (`0x0034`) over **Pebble Protocol**, `app_event_loop`, `tick_timer_service`, `app_timer_*`, click config (`SINGLE`/`LONG`/`MULTI` + `BACK`), `accel_tap_service`, `connection_service`, `battery_state_service`, `vibes_*`, `i18n_get_system_locale`, and per-app `persist_*` key-value storage.
+4. **Thin Platform HAL (`pebble_hal_t`) & PebbleKit JS Companion** (`runtime/hal/`, `python/halo_atlas/`):
+   - **`runtime/hal/posix_arm/` + `python/halo_atlas/`**: Linux ARMv7/QEMU user-mode runner wired to Halo's verbatim `canvas.c` (`CONFIG_CANVAS_ROTATE_90`), zero-NPM Node.js **PebbleKit JS Companion** (`pebble-js-app.js`, `fetch`/`XHR`, `localStorage`, geolocation, Clay configuration), `--pebble-port` external bridge, and `HaloEmulator` HUD integration.
    - **`runtime/hal/zephyr/`**: Drop-in Zephyr RTOS module (`ZEPHYR_EXTRA_MODULES`) backed by Halo's 448 KB ITCM heap (`HALO_MEM_REGION_EXTERNAL`), ARMv8.1-M MPU `XN`/`PXN` region splitting & full slot restoration, `CDC200` + `canvas` flushing, LittleFS resources/atomic persistence, and `k_timer`/`k_msgq`/`k_sem` event delivery.
 
 ---
@@ -117,8 +118,8 @@ Run both Docker gates via `make zephyr-gate` (uses `ghcr.io/brilliantlabsar/halo
 
 | Gate | Target | Verified Result |
 |------|--------|-----------------|
-| **Cortex-M55 QEMU** | `mps3_an547` (`CONFIG_FP_HARDABI=y`, `CONFIG_ARM_MPU=y`) | Loads & runs unmodified `test-app.pbw` from ITCM (`0x10070000`, 851 syscalls, 2 frames, 0 extra MPU slots) and DTCM (`0x30000120`, clears `XN`/`PXN` via 2 split slots, wakes via `k_timer`/`k_sem`, exits via ISR `k_msgq`, restores slots `14 -> 12 -> 14`). Peak stack: **3,176 / 8,192 B**. |
-| **`halo-firmware`** | `-b halo` (`arm-zephyr-eabi-gcc 12.2.0`, `CONFIG_FP_HARDABI=y`) | Links cleanly with **0 warnings**: `+71.6 KB` Flash (`32.78%`), `+18.2 KB` static RAM (`99.42%`; runtime buffers allocate transiently via `halo_malloc`). |
+| **Cortex-M55 QEMU** | `mps3_an547` (`CONFIG_FP_HARDABI=y`, `CONFIG_ARM_MPU=y`) | Loads & runs unmodified `test-app.pbw` from ITCM (`0x10070000`, 851 syscalls, 2 frames, 0 extra MPU slots) and DTCM (`0x30000120`, clears `XN`/`PXN` via 2 split slots, wakes via `k_timer`/`k_sem`, exits via ISR `k_msgq`, restores slots `14 -> 12 -> 14`). Peak stack: **3,256 / 8,192 B**. |
+| **`halo-firmware`** | `-b halo` (`arm-zephyr-eabi-gcc 12.2.0`, `CONFIG_FP_HARDABI=y`) | Links cleanly with **0 warnings**: `34.11%` Flash, `99.42%` static RAM (`+18.2 KB` total; **AppMessage**, **PDC**, and `Animation` pools allocate transiently via `halo_malloc`). |
 
 ---
 
@@ -126,7 +127,8 @@ Run both Docker gates via `make zephyr-gate` (uses `ghcr.io/brilliantlabsar/halo
 
 ```bash
 # Full local test suite (PBW unpacker, ARM runner, HaloEmulator watchfaces,
-# interactive buttons/taps/timers/persist, freestanding & Cortex-M55 compilation)
+# AppMessage + PebbleKit JS, PDC vector graphics, cooperative Animations,
+# Composite UI layers, freestanding & Cortex-M55 static RAM gates)
 make test
 
 # Include the Docker Cortex-M55 QEMU + halo-firmware (-b halo) integration gate
@@ -138,8 +140,8 @@ RUN_ZEPHYR_DOCKER_GATE=1 make test
 ## Scope & Roadmap
 
 - **Project Scope:** `Halo-Atlas` focuses strictly on the **PebbleOS C engine, Zephyr RTOS module, and local `HaloEmulator` developer harness** — not a standalone mobile app.
-- **Universal Companion Seam ([ADR-0001](docs/adr/0001-pebble-protocol-hal-seam.md)):** Upcoming `AppMessage` and PebbleKit JS support ([`#1`](https://github.com/WatsonMLDev/Halo-Atlas/issues/1), [`#2`](https://github.com/WatsonMLDev/Halo-Atlas/issues/2)) speaks standard 4-byte-framed **Pebble Protocol** packets across `pebble_hal_t`. That single wire boundary lets `uv run halo-atlas` run `pebble-js-app.js` locally today while allowing downstream hardware integrations to either pair directly with an unmodified **Pebble Mobile App / Gadgetbridge** (via BLE Reversed PPoGATT) or tunnel companion traffic inside a custom **`brilliant_sdk` / Noa** app without changing `runtime/core/`.
-- **Syscall Coverage:** **196 / 663** PebbleOS jump-table symbols implemented (**29.6%**) — enough to run unmodified watchfaces and custom-drawn interactive Watchapps with bundled `.pbpack` resources, PBI/PNG bitmaps, PFO fonts, buttons, temple taps, timers, and persistent storage on both `HaloEmulator` and Cortex-M55 Zephyr QEMU.
+- **Universal Companion Seam ([ADR-0001](docs/adr/0001-pebble-protocol-hal-seam.md)):** `AppMessage` and **PebbleKit JS Companion** support ([`#1`](https://github.com/WatsonMLDev/Halo-Atlas/issues/1), [`#2`](https://github.com/WatsonMLDev/Halo-Atlas/issues/2)) speaks standard 4-byte-framed **Pebble Protocol** packets across `pebble_hal_t`. That single wire boundary lets `uv run halo-atlas` execute bundled `pebble-js-app.js` scripts (including `fetch`/`XHR`, `localStorage`, geolocation, and Clay settings) locally today while allowing downstream hardware integrations to either pair directly with an unmodified **Pebble Mobile App / Gadgetbridge** (via BLE Reversed PPoGATT) or tunnel companion traffic inside a custom **`brilliant_sdk` / Noa** app without changing `runtime/core/`.
+- **Syscall Coverage:** **420 / 663** PebbleOS **Jump Table** symbols implemented (**63.3%**) — covering store watchfaces, weather apps, and multi-screen utility **Watchapp**s with **Dictionary** / **AppSync** / **AppMessage** + **PebbleKit JS Companion**, **PDC** vector graphics (`GDrawCommand*`), cooperative `Animation` & `PropertyAnimation`, composite UI (`MenuLayer`, `SimpleMenuLayer`, `StatusBarLayer`, `ActionBarLayer`, `RotBitmapLayer`, `ScrollLayer`), bundled `.pbpack` resources, PBI/PNG bitmaps, PFO v2/v3 fonts, buttons/temple taps, timers, and persistent storage on both `HaloEmulator` and Cortex-M55 Zephyr.
 - **Roadmap:** Upcoming work and milestones are tracked in **[GitHub Issues](https://github.com/WatsonMLDev/Halo-Atlas/issues)**.
 
 See **[GLOSSARY.md](GLOSSARY.md)** for domain terminology and **[docs/FINDINGS.md](docs/FINDINGS.md)** for hardware, ABI, ARMv8.1-M MPU, ITCM memory map, and Zephyr firmware measurements.
