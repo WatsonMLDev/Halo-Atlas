@@ -164,6 +164,8 @@ typedef struct pebble_bitmap_layer pebble_bitmap_layer_t;
 typedef struct pebble_scroll_layer pebble_scroll_layer_t;
 typedef struct pebble_gcontext pebble_gcontext_t;
 typedef struct pebble_app_timer pebble_app_timer_t;
+typedef struct pebble_gdraw_command_image pebble_gdraw_command_image_t;
+typedef struct pebble_gdraw_command_sequence pebble_gdraw_command_sequence_t;
 typedef void *pebble_gfont_t;
 typedef void *pebble_click_recognizer_ref_t;
 

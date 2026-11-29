@@ -213,30 +213,10 @@ void pebble_gfx_set_fill_color_internal(pebble_gcontext_t *ctx, pebble_gcolor8_t
     }
 }
 
-pebble_gcolor8_t pebble_gfx_get_fill_color(const pebble_gcontext_t *ctx) {
-    pebble_gcolor8_t white = {.argb = PEBBLE_GCOLOR_WHITE};
-    return (ctx != NULL) ? ctx->fill_color : white;
-}
-
 void pebble_gfx_set_stroke_color_internal(pebble_gcontext_t *ctx, pebble_gcolor8_t color) {
     if (ctx != NULL) {
         ctx->stroke_color = color;
     }
-}
-
-pebble_gcolor8_t pebble_gfx_get_stroke_color(const pebble_gcontext_t *ctx) {
-    pebble_gcolor8_t black = {.argb = PEBBLE_GCOLOR_BLACK};
-    return (ctx != NULL) ? ctx->stroke_color : black;
-}
-
-void pebble_gfx_set_stroke_width_internal(pebble_gcontext_t *ctx, uint8_t stroke_width) {
-    if (ctx != NULL) {
-        ctx->stroke_width = stroke_width;
-    }
-}
-
-uint8_t pebble_gfx_get_stroke_width(const pebble_gcontext_t *ctx) {
-    return (ctx != NULL) ? ctx->stroke_width : 1u;
 }
 
 static void plot_screen_pixel(const pebble_gcontext_t *ctx, int32_t sx, int32_t sy, uint8_t argb) {
@@ -313,10 +293,6 @@ void pebble_gfx_fill_circle_raw(
             }
         }
     }
-}
-
-static void fill_circle_raw(const pebble_gcontext_t *ctx, int32_t cx, int32_t cy, int32_t r, uint8_t argb) {
-    pebble_gfx_fill_circle_raw(ctx, cx, cy, r, argb);
 }
 
 void pebble_gfx_draw_circle_outline_raw(
@@ -624,7 +600,7 @@ static void shim_draw_circle(pebble_gcontext_t *ctx, pebble_gpoint_t p, uint16_t
 
 static void shim_fill_circle(pebble_gcontext_t *ctx, pebble_gpoint_t p, uint16_t radius) {
     pebble_rt_record_syscall(PEBBLE_SYS_GRAPHICS_FILL_CIRCLE, true);
-    if (ctx != NULL) fill_circle_raw(ctx, p.x, p.y, (int32_t)radius, ctx->fill_color.argb);
+    if (ctx != NULL) pebble_gfx_fill_circle_raw(ctx, p.x, p.y, (int32_t)radius, ctx->fill_color.argb);
 }
 
 static void shim_draw_arc(

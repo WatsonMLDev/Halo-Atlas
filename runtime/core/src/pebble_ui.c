@@ -317,24 +317,6 @@ void pebble_layer_set_clips_internal(pebble_layer_t *layer, bool clips) {
     g_display_dirty = true;
 }
 
-bool pebble_layer_get_clips_internal(const pebble_layer_t *layer) {
-    return (layer != NULL) ? layer->clips : false;
-}
-
-void pebble_layer_set_hidden_internal(pebble_layer_t *layer, bool hidden) {
-    if (layer == NULL) return;
-    layer->hidden = hidden;
-    g_display_dirty = true;
-}
-
-bool pebble_layer_get_hidden_internal(const pebble_layer_t *layer) {
-    return (layer != NULL) ? layer->hidden : true;
-}
-
-pebble_window_t *pebble_layer_get_window_internal(const pebble_layer_t *layer) {
-    return (layer != NULL) ? layer->window : NULL;
-}
-
 static pebble_layer_t *shim_layer_create(pebble_grect_t frame) {
     pebble_rt_record_syscall(PEBBLE_SYS_LAYER_CREATE, true);
     return pebble_layer_create_with_data_internal(frame, 0u);
@@ -446,12 +428,14 @@ static void shim_layer_mark_dirty(pebble_layer_t *layer) {
 
 static void shim_layer_set_hidden(pebble_layer_t *layer, bool hidden) {
     pebble_rt_record_syscall(PEBBLE_SYS_LAYER_SET_HIDDEN, true);
-    pebble_layer_set_hidden_internal(layer, hidden);
+    if (layer == NULL) return;
+    layer->hidden = hidden;
+    g_display_dirty = true;
 }
 
 static bool shim_layer_get_hidden(const pebble_layer_t *layer) {
     pebble_rt_record_syscall(PEBBLE_SYS_LAYER_GET_HIDDEN, true);
-    return pebble_layer_get_hidden_internal(layer);
+    return (layer != NULL) ? layer->hidden : true;
 }
 
 static void shim_layer_set_clips(pebble_layer_t *layer, bool clips) {
@@ -461,7 +445,7 @@ static void shim_layer_set_clips(pebble_layer_t *layer, bool clips) {
 
 static bool shim_layer_get_clips(const pebble_layer_t *layer) {
     pebble_rt_record_syscall(PEBBLE_SYS_LAYER_GET_CLIPS, true);
-    return pebble_layer_get_clips_internal(layer);
+    return (layer != NULL) ? layer->clips : false;
 }
 
 static void *shim_layer_get_data(const pebble_layer_t *layer) {
@@ -471,7 +455,7 @@ static void *shim_layer_get_data(const pebble_layer_t *layer) {
 
 static pebble_window_t *shim_layer_get_window(const pebble_layer_t *layer) {
     pebble_rt_record_syscall(PEBBLE_SYS_LAYER_GET_WINDOW, true);
-    return pebble_layer_get_window_internal(layer);
+    return (layer != NULL) ? layer->window : NULL;
 }
 
 /* --- TextLayer & Fonts --- */
@@ -739,19 +723,11 @@ pebble_layer_t *pebble_window_get_root_layer_internal(const pebble_window_t *win
     return (win != NULL) ? (pebble_layer_t *)&win->root_layer : NULL;
 }
 
-bool pebble_window_get_fullscreen_internal(const pebble_window_t *win) {
-    return (win != NULL) ? win->fullscreen : true;
-}
-
 void pebble_window_set_status_bar_icon_internal(pebble_window_t *win, const pebble_gbitmap_t *icon) {
     if (win != NULL) {
         win->status_bar_icon = icon;
         g_display_dirty = true;
     }
-}
-
-const pebble_gbitmap_t *pebble_window_get_status_bar_icon_internal(const pebble_window_t *win) {
-    return (win != NULL) ? win->status_bar_icon : NULL;
 }
 
 static pebble_layer_t *shim_window_get_root_layer(const pebble_window_t *win) {
@@ -861,13 +837,6 @@ void pebble_ui_set_long_click_internal(
     }
     g_button_cfg[button_id].long_down_handler = down_h;
     g_button_cfg[button_id].long_up_handler = up_h;
-    g_button_cfg[button_id].context = context;
-}
-
-void pebble_ui_set_button_context_internal(uint8_t button_id, void *context) {
-    if (!g_in_click_config || button_id >= PEBBLE_NUM_BUTTONS) {
-        return;
-    }
     g_button_cfg[button_id].context = context;
 }
 
@@ -1558,15 +1527,6 @@ void pebble_scroll_layer_add_child_internal(pebble_scroll_layer_t *sl, pebble_la
     g_display_dirty = true;
 }
 
-void pebble_scroll_layer_set_frame_internal(pebble_scroll_layer_t *sl, pebble_grect_t frame) {
-    if (sl == NULL) {
-        return;
-    }
-    sl->layer.frame = frame;
-    sl->layer.bounds.size = frame.size;
-    scroll_layer_set_offset_internal(sl, sl->content_sublayer.frame.origin);
-}
-
 void pebble_scroll_layer_set_content_size_internal(pebble_scroll_layer_t *sl, pebble_gsize_t size) {
     if (sl == NULL) {
         return;
@@ -1574,13 +1534,6 @@ void pebble_scroll_layer_set_content_size_internal(pebble_scroll_layer_t *sl, pe
     sl->content_sublayer.frame.size = size;
     sl->content_sublayer.bounds.size = size;
     scroll_layer_set_offset_internal(sl, sl->content_sublayer.frame.origin);
-}
-
-pebble_gsize_t pebble_scroll_layer_get_content_size_internal(const pebble_scroll_layer_t *sl) {
-    if (sl == NULL) {
-        return (pebble_gsize_t){0, 0};
-    }
-    return sl->content_sublayer.frame.size;
 }
 
 void pebble_scroll_layer_set_content_offset_internal(pebble_scroll_layer_t *sl, pebble_gpoint_t offset) {
@@ -1592,20 +1545,6 @@ pebble_gpoint_t pebble_scroll_layer_get_content_offset_internal(const pebble_scr
         return (pebble_gpoint_t){0, 0};
     }
     return sl->content_sublayer.frame.origin;
-}
-
-void pebble_scroll_layer_set_callbacks_internal(
-    pebble_scroll_layer_t *sl,
-    pebble_scroll_layer_callbacks_t callbacks) {
-    if (sl != NULL) {
-        sl->callbacks = callbacks;
-    }
-}
-
-void pebble_scroll_layer_set_context_internal(pebble_scroll_layer_t *sl, void *context) {
-    if (sl != NULL) {
-        sl->context = context;
-    }
 }
 
 static pebble_scroll_layer_t *shim_scroll_layer_create(pebble_grect_t frame) {
@@ -1630,7 +1569,12 @@ static void shim_scroll_layer_add_child(pebble_scroll_layer_t *sl, pebble_layer_
 
 static void shim_scroll_layer_set_frame(pebble_scroll_layer_t *sl, pebble_grect_t frame) {
     pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_SET_FRAME, true);
-    pebble_scroll_layer_set_frame_internal(sl, frame);
+    if (sl == NULL) {
+        return;
+    }
+    sl->layer.frame = frame;
+    sl->layer.bounds.size = frame.size;
+    scroll_layer_set_offset_internal(sl, sl->content_sublayer.frame.origin);
 }
 
 static void shim_scroll_layer_set_content_size(pebble_scroll_layer_t *sl, pebble_gsize_t size) {
@@ -1640,7 +1584,10 @@ static void shim_scroll_layer_set_content_size(pebble_scroll_layer_t *sl, pebble
 
 static pebble_gsize_t shim_scroll_layer_get_content_size(const pebble_scroll_layer_t *sl) {
     pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_GET_CONTENT_SIZE, true);
-    return pebble_scroll_layer_get_content_size_internal(sl);
+    if (sl == NULL) {
+        return (pebble_gsize_t){0, 0};
+    }
+    return sl->content_sublayer.frame.size;
 }
 
 static void shim_scroll_layer_set_content_offset(
@@ -1661,12 +1608,16 @@ static void shim_scroll_layer_set_callbacks(
     pebble_scroll_layer_t *sl,
     pebble_scroll_layer_callbacks_t callbacks) {
     pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_SET_CALLBACKS, true);
-    pebble_scroll_layer_set_callbacks_internal(sl, callbacks);
+    if (sl != NULL) {
+        sl->callbacks = callbacks;
+    }
 }
 
 static void shim_scroll_layer_set_context(pebble_scroll_layer_t *sl, void *context) {
     pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_SET_CONTEXT, true);
-    pebble_scroll_layer_set_context_internal(sl, context);
+    if (sl != NULL) {
+        sl->context = context;
+    }
 }
 
 static void shim_scroll_layer_set_shadow_hidden(pebble_scroll_layer_t *sl, bool hidden) {
@@ -1747,20 +1698,14 @@ static void scroll_layer_click_config_provider(void *context) {
     }
 }
 
-void pebble_scroll_layer_set_click_config_onto_window_internal(
-    pebble_scroll_layer_t *sl,
-    pebble_window_t *win) {
-    if (sl == NULL || win == NULL) {
-        return;
-    }
-    set_click_config_common(win, scroll_layer_click_config_provider, sl, true);
-}
-
 static void shim_scroll_layer_set_click_config_onto_window(
     pebble_scroll_layer_t *sl,
     pebble_window_t *win) {
     pebble_rt_record_syscall(PEBBLE_SYS_SCROLL_LAYER_SET_CLICK_CONFIG_ONTO_WINDOW, true);
-    pebble_scroll_layer_set_click_config_onto_window_internal(sl, win);
+    if (sl == NULL || win == NULL) {
+        return;
+    }
+    set_click_config_common(win, scroll_layer_click_config_provider, sl, true);
 }
 
 /* --- Connection, Clock & Launch Lightweight Services --- */

@@ -160,18 +160,6 @@ static bool g_anim_in_loop;
 
 /* --- Freestanding helpers (no libc / no 64-bit libgcc division) --- */
 
-static void anim_memset(uint8_t *dst, uint8_t val, size_t len) {
-    for (size_t i = 0u; i < len; ++i) {
-        dst[i] = val;
-    }
-}
-
-static void anim_memcpy(uint8_t *dst, const uint8_t *src, size_t len) {
-    for (size_t i = 0u; i < len; ++i) {
-        dst[i] = src[i];
-    }
-}
-
 static uint64_t u64_divmod_u32(uint64_t num, uint32_t den, uint32_t *rem_out) {
     if (den == 0u) {
         if (rem_out != NULL) {
@@ -271,7 +259,7 @@ static pebble_anim_pool_t *ensure_pool(void) {
     if (pool == NULL) {
         return NULL;
     }
-    anim_memset((uint8_t *)pool, 0u, sizeof(pebble_anim_pool_t));
+    pebble_memset_bytes((uint8_t *)pool, 0u, sizeof(pebble_anim_pool_t));
     pool->layer_frame_impl.base.update = (pebble_anim_update_fn_t)shim_property_animation_update_grect;
     pool->layer_frame_impl.accessors.setter.grect = builtin_layer_frame_setter;
     pool->layer_frame_impl.accessors.getter.grect = builtin_layer_frame_getter;
@@ -323,7 +311,7 @@ static void *alloc_slot(pebble_anim_kind_t kind, pebble_anim_slot_t **slot_out) 
             if (gen == 0u) {
                 gen = 1u;
             }
-            anim_memset((uint8_t *)s, 0u, sizeof(*s));
+            pebble_memset_bytes((uint8_t *)s, 0u, sizeof(*s));
             s->in_use = true;
             s->generation = gen;
             s->kind = (uint8_t)kind;
@@ -400,6 +388,9 @@ static uint32_t compute_duration_internal(
     }
     uint32_t single = compute_single_duration(slot, depth);
     if (include_play_count) {
+        if (slot->play_count == 0u) {
+            return include_delay ? slot->delay_ms : 0u;
+        }
         if (slot->play_count == PEBBLE_ANIM_PLAY_COUNT_INFINITE) {
             return PEBBLE_ANIM_DURATION_INFINITE;
         }
@@ -586,7 +577,8 @@ static void unschedule_slot_internal(void *handle, bool finished) {
         }
     }
 
-    pebble_anim_teardown_fn_t td = (slot->impl != NULL) ? slot->impl->teardown : NULL;
+    pebble_anim_teardown_fn_t td =
+        (slot->play_count != 0u && slot->impl != NULL) ? slot->impl->teardown : NULL;
     pebble_anim_stopped_cb_t stop_cb = slot->handlers.stopped;
     void *ctx = slot->context;
 
@@ -611,10 +603,19 @@ static void step_node_at_elapsed(
     bool parent_reverse,
     uint32_t depth);
 
-static void finish_child_now(void *child_handle, bool parent_reverse, uint32_t depth) {
+static pebble_anim_slot_t *start_child_if_needed(void *child_handle, uint32_t depth) {
     pebble_anim_slot_t *c = resolve_slot(child_handle);
     if (c == NULL || c->completed_this_play) {
-        return;
+        return NULL;
+    }
+    if (c->play_count == 0u) {
+        c->completed_this_play = true;
+        pebble_anim_stopped_cb_t stop_cb = c->handlers.stopped;
+        void *ctx = c->context;
+        if (stop_cb != NULL) {
+            stop_cb(child_handle, true, ctx);
+        }
+        return NULL;
     }
     if (!c->child_running) {
         c->child_running = true;
@@ -626,9 +627,17 @@ static void finish_child_now(void *child_handle, bool parent_reverse, uint32_t d
             setup_fn(child_handle);
             c = resolve_slot(child_handle);
             if (c == NULL) {
-                return;
+                return NULL;
             }
         }
+    }
+    return c;
+}
+
+static void finish_child_now(void *child_handle, bool parent_reverse, uint32_t depth) {
+    pebble_anim_slot_t *c = start_child_if_needed(child_handle, depth);
+    if (c == NULL) {
+        return;
     }
 
     uint32_t c_active_total = compute_duration_internal(c, false, true, depth + 1u);
@@ -697,19 +706,9 @@ static void step_sequence_iteration(
         }
 
         if (local_ms >= offset) {
-            if (!c->child_running) {
-                c->child_running = true;
-                c->started_fired = false;
-                c->last_play_index = 0u;
-                reset_children_play_state(c, depth + 1u);
-                pebble_anim_setup_fn_t setup_fn = (c->impl != NULL) ? c->impl->setup : NULL;
-                if (setup_fn != NULL) {
-                    setup_fn(ch);
-                    c = resolve_slot(ch);
-                    if (c == NULL) {
-                        return;
-                    }
-                }
+            c = start_child_if_needed(ch, depth);
+            if (c == NULL) {
+                return;
             }
             uint64_t rel_ms = local_ms - offset;
             if (rel_ms >= (uint64_t)c->delay_ms) {
@@ -750,19 +749,9 @@ static void step_spawn_iteration(
             continue;
         }
 
-        if (!c->child_running) {
-            c->child_running = true;
-            c->started_fired = false;
-            c->last_play_index = 0u;
-            reset_children_play_state(c, depth + 1u);
-            pebble_anim_setup_fn_t setup_fn = (c->impl != NULL) ? c->impl->setup : NULL;
-            if (setup_fn != NULL) {
-                setup_fn(ch);
-                c = resolve_slot(ch);
-                if (c == NULL) {
-                    return;
-                }
-            }
+        c = start_child_if_needed(ch, depth);
+        if (c == NULL) {
+            continue;
         }
 
         if (local_ms >= (uint64_t)c->delay_ms) {
@@ -782,7 +771,7 @@ static void step_node_at_elapsed(
         return;
     }
     pebble_anim_slot_t *slot = resolve_slot(handle);
-    if (slot == NULL) {
+    if (slot == NULL || slot->play_count == 0u) {
         return;
     }
 
@@ -806,9 +795,6 @@ static void step_node_at_elapsed(
 
     if (slot->kind == (uint8_t)PEBBLE_ANIM_KIND_SEQUENCE ||
         slot->kind == (uint8_t)PEBBLE_ANIM_KIND_SPAWN) {
-        if (slot->play_count == 0u) {
-            return;
-        }
         uint32_t single = compute_single_duration(slot, depth);
         uint32_t target_play_idx = slot->last_play_index;
         uint64_t local_ms = elapsed_ms;
@@ -1009,8 +995,8 @@ static void shim_property_animation_update_int16(void *prop_anim, const uint32_t
     }
     int16_t from_v = 0;
     int16_t to_v = 0;
-    anim_memcpy((uint8_t *)&from_v, slot->prop.from_raw, sizeof(from_v));
-    anim_memcpy((uint8_t *)&to_v, slot->prop.to_raw, sizeof(to_v));
+    pebble_memcpy_bytes((uint8_t *)&from_v, slot->prop.from_raw, sizeof(from_v));
+    pebble_memcpy_bytes((uint8_t *)&to_v, slot->prop.to_raw, sizeof(to_v));
     int16_t cur = clamp_i16(interp_i64((int64_t)from_v, (int64_t)to_v, (int32_t)distance_normalized));
     pimpl->accessors.setter.int16(slot->prop.subject, cur);
 }
@@ -1028,8 +1014,8 @@ static void shim_property_animation_update_uint32(void *prop_anim, const uint32_
     }
     uint32_t from_v = 0u;
     uint32_t to_v = 0u;
-    anim_memcpy((uint8_t *)&from_v, slot->prop.from_raw, sizeof(from_v));
-    anim_memcpy((uint8_t *)&to_v, slot->prop.to_raw, sizeof(to_v));
+    pebble_memcpy_bytes((uint8_t *)&from_v, slot->prop.from_raw, sizeof(from_v));
+    pebble_memcpy_bytes((uint8_t *)&to_v, slot->prop.to_raw, sizeof(to_v));
     uint32_t cur = clamp_u32(interp_i64((int64_t)from_v, (int64_t)to_v, (int32_t)distance_normalized));
     pimpl->accessors.setter.uint32(slot->prop.subject, cur);
 }
@@ -1047,8 +1033,8 @@ static void shim_property_animation_update_gpoint(void *prop_anim, const uint32_
     }
     pebble_gpoint_t from_v = {0, 0};
     pebble_gpoint_t to_v = {0, 0};
-    anim_memcpy((uint8_t *)&from_v, slot->prop.from_raw, sizeof(from_v));
-    anim_memcpy((uint8_t *)&to_v, slot->prop.to_raw, sizeof(to_v));
+    pebble_memcpy_bytes((uint8_t *)&from_v, slot->prop.from_raw, sizeof(from_v));
+    pebble_memcpy_bytes((uint8_t *)&to_v, slot->prop.to_raw, sizeof(to_v));
     int32_t prog = (int32_t)distance_normalized;
     pebble_gpoint_t cur;
     cur.x = clamp_i16(interp_i64((int64_t)from_v.x, (int64_t)to_v.x, prog));
@@ -1069,8 +1055,8 @@ static void shim_property_animation_update_grect(void *prop_anim, const uint32_t
     }
     pebble_grect_t from_v = {{0, 0}, {0, 0}};
     pebble_grect_t to_v = {{0, 0}, {0, 0}};
-    anim_memcpy((uint8_t *)&from_v, slot->prop.from_raw, sizeof(from_v));
-    anim_memcpy((uint8_t *)&to_v, slot->prop.to_raw, sizeof(to_v));
+    pebble_memcpy_bytes((uint8_t *)&from_v, slot->prop.from_raw, sizeof(from_v));
+    pebble_memcpy_bytes((uint8_t *)&to_v, slot->prop.to_raw, sizeof(to_v));
     int32_t prog = (int32_t)distance_normalized;
     pebble_grect_t cur;
     cur.origin.x = clamp_i16(interp_i64((int64_t)from_v.origin.x, (int64_t)to_v.origin.x, prog));
@@ -1122,6 +1108,64 @@ static pebble_gpoint_t builtin_layer_bounds_origin_getter(void *subject) {
     return pebble_layer_get_bounds_internal((const pebble_layer_t *)subject).origin;
 }
 
+static bool decode_libpebble_stub_slot(uintptr_t fn_addr, uint32_t *slot_out) {
+    /*
+     * Linked libpebble.a stubs are Thumb-2 trampolines (bit 0 set) starting with:
+     *   b40f           push {r0, r1, r2, r3}
+     *   mov r1, #<slot * 4>   (Thumb-2 MOVW T3, MOV.W T2, or 16-bit MOVS T1)
+     */
+    if ((fn_addr & (uintptr_t)1u) == 0u) {
+        return false;
+    }
+    const uint16_t *p = (const uint16_t *)(fn_addr & ~(uintptr_t)1u);
+    if (p[0] != 0xB40Fu) {
+        return false;
+    }
+
+    uint16_t hw1 = p[1];
+    uint16_t hw2 = p[2];
+    uint32_t byte_offset = 0u;
+
+    if ((hw1 & 0xFBF0u) == 0xF240u && (hw2 & 0x8F00u) == 0x0100u) {
+        /* Thumb-2 MOVW r1, #imm16 (T3): imm16 = imm4:i:imm3:imm8 */
+        uint32_t imm4 = (uint32_t)(hw1 & 0x000Fu);
+        uint32_t i_bit = (uint32_t)((hw1 >> 10) & 0x1u);
+        uint32_t imm3 = (uint32_t)((hw2 >> 12) & 0x7u);
+        uint32_t imm8 = (uint32_t)(hw2 & 0x00FFu);
+        byte_offset = (imm4 << 12) | (i_bit << 11) | (imm3 << 8) | imm8;
+    } else if ((hw1 & 0xFBFFu) == 0xF04Fu && (hw2 & 0x8F00u) == 0x0100u) {
+        /* Thumb-2 MOV.W r1, #const (T2): modified 12-bit immediate */
+        uint32_t i_bit = (uint32_t)((hw1 >> 10) & 0x1u);
+        uint32_t imm3 = (uint32_t)((hw2 >> 12) & 0x7u);
+        uint32_t imm8 = (uint32_t)(hw2 & 0x00FFu);
+        uint32_t imm12 = (i_bit << 11) | (imm3 << 8) | imm8;
+        if (imm12 < 0x100u) {
+            byte_offset = imm8;
+        } else if (imm12 < 0x200u) {
+            byte_offset = (imm8 << 16) | imm8;
+        } else if (imm12 < 0x300u) {
+            byte_offset = (imm8 << 24) | (imm8 << 8);
+        } else if (imm12 < 0x400u) {
+            byte_offset = (imm8 << 24) | (imm8 << 16) | (imm8 << 8) | imm8;
+        } else {
+            uint32_t rot = imm12 >> 7;
+            uint32_t val = 0x80u | (imm12 & 0x7Fu);
+            byte_offset = (val >> rot) | (val << (32u - rot));
+        }
+    } else if ((hw1 & 0xFF00u) == 0x2100u) {
+        /* 16-bit Thumb MOVS r1, #imm8 (T1) */
+        byte_offset = (uint32_t)(hw1 & 0x00FFu);
+    } else {
+        return false;
+    }
+
+    if ((byte_offset & 3u) != 0u) {
+        return false;
+    }
+    *slot_out = byte_offset >> 2;
+    return true;
+}
+
 static pebble_prop_type_t detect_prop_type(pebble_anim_update_fn_t update_fn) {
     if (update_fn == NULL) {
         return PEBBLE_PROP_TYPE_CUSTOM;
@@ -1143,29 +1187,21 @@ static pebble_prop_type_t detect_prop_type(pebble_anim_update_fn_t update_fn) {
         return PEBBLE_PROP_TYPE_GCOLOR8;
     }
 
-    /*
-     * Watchapps referencing stock updaters (e.g. .update = property_animation_update_gpoint)
-     * pass the address of their linked libpebble.a Thumb-2 stub (bit 0 set). Match the exact
-     * 6-byte push {r0-r3} + mov r1, #<slot*4> prefix of each stock updater stub.
-     */
-    if ((fn_addr & (uintptr_t)1u) != 0u) {
-        const uint16_t *p = (const uint16_t *)(fn_addr & ~(uintptr_t)1u);
-        if (p[0] == 0xB40Fu) {
-            if (p[1] == 0xF240u && p[2] == 0x614Cu) {
+    uint32_t slot = 0u;
+    if (decode_libpebble_stub_slot(fn_addr, &slot)) {
+        switch (slot) {
+            case PEBBLE_SYS_PROPERTY_ANIMATION_UPDATE_GPOINT:
                 return PEBBLE_PROP_TYPE_GPOINT;
-            }
-            if (p[1] == 0xF44Fu && p[2] == 0x61CAu) {
+            case PEBBLE_SYS_PROPERTY_ANIMATION_UPDATE_GRECT:
                 return PEBBLE_PROP_TYPE_GRECT;
-            }
-            if (p[1] == 0xF240u && p[2] == 0x6154u) {
+            case PEBBLE_SYS_PROPERTY_ANIMATION_UPDATE_INT16:
                 return PEBBLE_PROP_TYPE_INT16;
-            }
-            if (p[1] == 0xF640u && p[2] == 0x0114u) {
+            case PEBBLE_SYS_PROPERTY_ANIMATION_UPDATE_UINT32:
                 return PEBBLE_PROP_TYPE_UINT32;
-            }
-            if (p[1] == 0xF640u && p[2] == 0x0158u) {
+            case PEBBLE_SYS_PROPERTY_ANIMATION_UPDATE_GCOLOR8:
                 return PEBBLE_PROP_TYPE_GCOLOR8;
-            }
+            default:
+                break;
         }
     }
     return PEBBLE_PROP_TYPE_CUSTOM;
@@ -1177,46 +1213,46 @@ static void init_prop_endpoint(
     const pebble_prop_anim_implementation_t *impl,
     void *subject,
     const void *src_val) {
-    anim_memset(dst_raw, 0u, 8u);
+    pebble_memset_bytes(dst_raw, 0u, 8u);
     switch (prop_type) {
         case PEBBLE_PROP_TYPE_INT16: {
             int16_t v = 0;
             if (src_val != NULL) {
-                anim_memcpy((uint8_t *)&v, (const uint8_t *)src_val, sizeof(v));
+                pebble_memcpy_bytes((uint8_t *)&v, (const uint8_t *)src_val, sizeof(v));
             } else if (impl->accessors.getter.int16 != NULL) {
                 v = impl->accessors.getter.int16(subject);
             }
-            anim_memcpy(dst_raw, (const uint8_t *)&v, sizeof(v));
+            pebble_memcpy_bytes(dst_raw, (const uint8_t *)&v, sizeof(v));
             break;
         }
         case PEBBLE_PROP_TYPE_UINT32: {
             uint32_t v = 0u;
             if (src_val != NULL) {
-                anim_memcpy((uint8_t *)&v, (const uint8_t *)src_val, sizeof(v));
+                pebble_memcpy_bytes((uint8_t *)&v, (const uint8_t *)src_val, sizeof(v));
             } else if (impl->accessors.getter.uint32 != NULL) {
                 v = impl->accessors.getter.uint32(subject);
             }
-            anim_memcpy(dst_raw, (const uint8_t *)&v, sizeof(v));
+            pebble_memcpy_bytes(dst_raw, (const uint8_t *)&v, sizeof(v));
             break;
         }
         case PEBBLE_PROP_TYPE_GPOINT: {
             pebble_gpoint_t v = {0, 0};
             if (src_val != NULL) {
-                anim_memcpy((uint8_t *)&v, (const uint8_t *)src_val, sizeof(v));
+                pebble_memcpy_bytes((uint8_t *)&v, (const uint8_t *)src_val, sizeof(v));
             } else if (impl->accessors.getter.gpoint != NULL) {
                 v = impl->accessors.getter.gpoint(subject);
             }
-            anim_memcpy(dst_raw, (const uint8_t *)&v, sizeof(v));
+            pebble_memcpy_bytes(dst_raw, (const uint8_t *)&v, sizeof(v));
             break;
         }
         case PEBBLE_PROP_TYPE_GRECT: {
             pebble_grect_t v = {{0, 0}, {0, 0}};
             if (src_val != NULL) {
-                anim_memcpy((uint8_t *)&v, (const uint8_t *)src_val, sizeof(v));
+                pebble_memcpy_bytes((uint8_t *)&v, (const uint8_t *)src_val, sizeof(v));
             } else if (impl->accessors.getter.grect != NULL) {
                 v = impl->accessors.getter.grect(subject);
             }
-            anim_memcpy(dst_raw, (const uint8_t *)&v, sizeof(v));
+            pebble_memcpy_bytes(dst_raw, (const uint8_t *)&v, sizeof(v));
             break;
         }
         case PEBBLE_PROP_TYPE_GCOLOR8: {
@@ -1236,7 +1272,7 @@ static void init_prop_endpoint(
                 uintptr_t addr = (uintptr_t)src_val;
                 size_t page_rem = 4096u - (size_t)(addr & 4095u);
                 size_t n = (page_rem < 8u) ? page_rem : 8u;
-                anim_memcpy(dst_raw, (const uint8_t *)src_val, n);
+                pebble_memcpy_bytes(dst_raw, (const uint8_t *)src_val, n);
             }
             break;
     }
@@ -1264,8 +1300,8 @@ static void *create_property_anim_internal(
     slot->impl = &impl->base;
     slot->prop.prop_type = (uint8_t)prop_type;
     slot->prop.subject = subject;
-    anim_memcpy(slot->prop.from_raw, from_tmp, 8u);
-    anim_memcpy(slot->prop.to_raw, to_tmp, 8u);
+    pebble_memcpy_bytes(slot->prop.from_raw, from_tmp, 8u);
+    pebble_memcpy_bytes(slot->prop.to_raw, to_tmp, 8u);
     return handle;
 }
 
@@ -1402,8 +1438,12 @@ static void *shim_animation_clone(void *from) {
     return clone_anim_internal(from, 0u);
 }
 
-static void *shim_animation_sequence_create(void *a, void *b, void *c, ...) {
-    pebble_rt_record_syscall(PEBBLE_SYS_ANIMATION_SEQUENCE_CREATE, true);
+static void *create_composite_from_va(
+    pebble_anim_kind_t kind,
+    void *a,
+    void *b,
+    void *c,
+    va_list ap) {
     if (a == NULL || b == NULL) {
         return NULL;
     }
@@ -1413,22 +1453,27 @@ static void *shim_animation_sequence_create(void *a, void *b, void *c, ...) {
     items[count++] = b;
     if (c != NULL) {
         items[count++] = c;
-        va_list ap;
-        va_start(ap, c);
         for (;;) {
             void *next = va_arg(ap, void *);
             if (next == NULL) {
                 break;
             }
             if (count >= PEBBLE_ANIM_VARARGS_MAX) {
-                va_end(ap);
                 return NULL;
             }
             items[count++] = next;
         }
-        va_end(ap);
     }
-    return create_composite_from_array_internal(PEBBLE_ANIM_KIND_SEQUENCE, items, count);
+    return create_composite_from_array_internal(kind, items, count);
+}
+
+static void *shim_animation_sequence_create(void *a, void *b, void *c, ...) {
+    pebble_rt_record_syscall(PEBBLE_SYS_ANIMATION_SEQUENCE_CREATE, true);
+    va_list ap;
+    va_start(ap, c);
+    void *res = create_composite_from_va(PEBBLE_ANIM_KIND_SEQUENCE, a, b, c, ap);
+    va_end(ap);
+    return res;
 }
 
 static void *shim_animation_sequence_create_from_array(void **array, uint32_t array_len) {
@@ -1438,31 +1483,11 @@ static void *shim_animation_sequence_create_from_array(void **array, uint32_t ar
 
 static void *shim_animation_spawn_create(void *a, void *b, void *c, ...) {
     pebble_rt_record_syscall(PEBBLE_SYS_ANIMATION_SPAWN_CREATE, true);
-    if (a == NULL || b == NULL) {
-        return NULL;
-    }
-    void *items[PEBBLE_ANIM_VARARGS_MAX];
-    uint32_t count = 0u;
-    items[count++] = a;
-    items[count++] = b;
-    if (c != NULL) {
-        items[count++] = c;
-        va_list ap;
-        va_start(ap, c);
-        for (;;) {
-            void *next = va_arg(ap, void *);
-            if (next == NULL) {
-                break;
-            }
-            if (count >= PEBBLE_ANIM_VARARGS_MAX) {
-                va_end(ap);
-                return NULL;
-            }
-            items[count++] = next;
-        }
-        va_end(ap);
-    }
-    return create_composite_from_array_internal(PEBBLE_ANIM_KIND_SPAWN, items, count);
+    va_list ap;
+    va_start(ap, c);
+    void *res = create_composite_from_va(PEBBLE_ANIM_KIND_SPAWN, a, b, c, ap);
+    va_end(ap);
+    return res;
 }
 
 static void *shim_animation_spawn_create_from_array(void **array, uint32_t array_len) {
@@ -1700,7 +1725,8 @@ static bool shim_animation_schedule(void *animation) {
         slot->start_ms = (int64_t)pebble_rt_mono_ms() + (int64_t)slot->delay_ms;
     }
 
-    pebble_anim_setup_fn_t setup_fn = (slot->impl != NULL) ? slot->impl->setup : NULL;
+    pebble_anim_setup_fn_t setup_fn =
+        (slot->play_count != 0u && slot->impl != NULL) ? slot->impl->setup : NULL;
     if (setup_fn != NULL) {
         setup_fn(animation);
     }
@@ -1855,42 +1881,38 @@ static bool shim_property_animation_subject(void *prop_anim, void **subject, boo
     return true;
 }
 
-static bool shim_property_animation_from(void *prop_anim, void *from, size_t size, bool set) {
-    pebble_rt_record_syscall(PEBBLE_SYS_PROPERTY_ANIMATION_FROM, true);
+static bool property_animation_endpoint_access(
+    void *prop_anim,
+    void *val,
+    size_t size,
+    bool set,
+    bool is_to) {
     pebble_anim_slot_t *slot = resolve_slot(prop_anim);
     if (slot == NULL || slot->kind != (uint8_t)PEBBLE_ANIM_KIND_PROPERTY ||
-        from == NULL || size == 0u || size > 8u) {
+        val == NULL || size == 0u || size > 8u) {
         return false;
     }
+    uint8_t *raw = is_to ? slot->prop.to_raw : slot->prop.from_raw;
     if (set) {
         if (slot->immutable) {
             return false;
         }
-        anim_memset(slot->prop.from_raw, 0u, 8u);
-        anim_memcpy(slot->prop.from_raw, (const uint8_t *)from, size);
+        pebble_memset_bytes(raw, 0u, 8u);
+        pebble_memcpy_bytes(raw, val, size);
     } else {
-        anim_memcpy((uint8_t *)from, slot->prop.from_raw, size);
+        pebble_memcpy_bytes(val, raw, size);
     }
     return true;
 }
 
+static bool shim_property_animation_from(void *prop_anim, void *from, size_t size, bool set) {
+    pebble_rt_record_syscall(PEBBLE_SYS_PROPERTY_ANIMATION_FROM, true);
+    return property_animation_endpoint_access(prop_anim, from, size, set, false);
+}
+
 static bool shim_property_animation_to(void *prop_anim, void *to, size_t size, bool set) {
     pebble_rt_record_syscall(PEBBLE_SYS_PROPERTY_ANIMATION_TO, true);
-    pebble_anim_slot_t *slot = resolve_slot(prop_anim);
-    if (slot == NULL || slot->kind != (uint8_t)PEBBLE_ANIM_KIND_PROPERTY ||
-        to == NULL || size == 0u || size > 8u) {
-        return false;
-    }
-    if (set) {
-        if (slot->immutable) {
-            return false;
-        }
-        anim_memset(slot->prop.to_raw, 0u, 8u);
-        anim_memcpy(slot->prop.to_raw, (const uint8_t *)to, size);
-    } else {
-        anim_memcpy((uint8_t *)to, slot->prop.to_raw, size);
-    }
-    return true;
+    return property_animation_endpoint_access(prop_anim, to, size, set, true);
 }
 
 /* --- Jump Table Registration (42 SDK 3+ slots; 19 *_LEGACY2_* slots untouched) --- */

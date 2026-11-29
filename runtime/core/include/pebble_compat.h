@@ -56,6 +56,7 @@ typedef struct {
     uint32_t max_frames;       /* 0 = run until quit/pop; >0 = flush N frames then exit */
     int64_t sim_start_epoch;   /* 0 = live wall clock from HAL; >0 = deterministic UTC epoch */
     int32_t sim_tick_step_sec; /* >0 = advance simulated clock by N sec per frame */
+    bool clock_12h;            /* false (default) = 24h style; true = 12h style */
 } pebble_run_opts_t;
 
 typedef struct {

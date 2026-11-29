@@ -63,6 +63,7 @@ int32_t runner_main(int32_t argc, char **argv) {
         .max_frames = 1u,
         .sim_start_epoch = 0,
         .sim_tick_step_sec = 0,
+        .clock_12h = false,
     };
     bool max_frames_explicit = false;
     posix_arm_hal_ctx_t hal_ctx = {
@@ -81,6 +82,8 @@ int32_t runner_main(int32_t argc, char **argv) {
     for (int32_t i = 1; i < argc; ++i) {
         if (cstr_eq(argv[i], "--trace")) {
             opts.trace_syscalls = true;
+        } else if (cstr_eq(argv[i], "--clock-12h")) {
+            opts.clock_12h = true;
         } else if (cstr_eq(argv[i], "--stream-frames")) {
             hal_ctx.stream_frames = true;
         } else if (cstr_eq(argv[i], "--platform") && i + 1 < argc) {
@@ -141,7 +144,7 @@ int32_t runner_main(int32_t argc, char **argv) {
     if (app_path == NULL) {
         posix_arm_write_str(
             2u,
-            "usage: pebble-runner [--trace] [--stream-frames] [--platform gabbro|chalk|basalt|aplite] "
+            "usage: pebble-runner [--trace] [--clock-12h] [--stream-frames] [--platform gabbro|chalk|basalt|aplite] "
             "[--resources <pbpack>] [--persist <kvfile>] [--proto-fd <fd>] [--max-frames N] "
             "[--time-epoch SEC] [--tick-step SEC] [--max-ram BYTES] <pebble-app.bin>\n");
         return 2;

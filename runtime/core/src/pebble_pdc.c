@@ -40,26 +40,22 @@ typedef struct pebble_gdraw_command_frame {
     pebble_gdraw_command_list_t command_list;
 } pebble_gdraw_command_frame_t;
 
-typedef struct pebble_gdraw_command_image {
+struct pebble_gdraw_command_image {
     pebble_gsize_t bounds_size;
     pebble_gdraw_command_list_t command_list;
-} pebble_gdraw_command_image_t;
+};
 
-typedef struct pebble_gdraw_command_sequence {
+struct pebble_gdraw_command_sequence {
     pebble_gsize_t bounds_size;
     uint32_t play_count;
     uint32_t num_frames;
     pebble_gdraw_command_frame_t *frames;
-} pebble_gdraw_command_sequence_t;
+};
 
 typedef bool (*pebble_gdraw_command_list_iterator_cb_t)(
     pebble_gdraw_command_t *command,
     uint32_t index,
     void *context);
-
-/* Forward declarations for buffer-parsing entry points. */
-pebble_gdraw_command_image_t *pebble_pdc_image_create_from_buffer(const uint8_t *data, size_t len);
-pebble_gdraw_command_sequence_t *pebble_pdc_sequence_create_from_buffer(const uint8_t *data, size_t len);
 
 static inline int16_t pdc_read_i16_le(const uint8_t *p) {
     return (int16_t)pebble_read_u16_le(p);
@@ -672,6 +668,45 @@ static bool shim_command_get_hidden(pebble_gdraw_command_t *command) {
     return (command != NULL) ? command->hidden : false;
 }
 
+/* --- Shared resource load & GContext-preserving draw helpers --- */
+
+static uint8_t *pdc_load_resource_bytes(uint32_t resource_id, size_t *len_out) {
+    uint32_t abs_off = 0u;
+    uint32_t length = 0u;
+    if (!pebble_res_lookup_id(resource_id, &abs_off, &length) || length < 8u) {
+        return NULL;
+    }
+    uint8_t *buf = (uint8_t *)pebble_rt_alloc_data((size_t)length);
+    if (buf == NULL) {
+        return NULL;
+    }
+    if (pebble_res_read_abs(abs_off, buf, (size_t)length) != (size_t)length) {
+        pebble_rt_free_data(buf, (size_t)length);
+        return NULL;
+    }
+    *len_out = (size_t)length;
+    return buf;
+}
+
+static void pdc_draw_command_list_with_offset(
+    pebble_gcontext_t *ctx,
+    const pebble_gdraw_command_list_t *list,
+    pebble_gpoint_t offset) {
+    if (ctx == NULL || list == NULL) {
+        return;
+    }
+    pebble_gcontext_state_t saved;
+    pebble_gfx_save_state(ctx, &saved);
+    if (offset.x != 0 || offset.y != 0) {
+        pebble_gpoint_t orig = pebble_gfx_get_origin(ctx);
+        orig.x = (int16_t)(orig.x + offset.x);
+        orig.y = (int16_t)(orig.y + offset.y);
+        pebble_gfx_set_origin_internal(ctx, orig);
+    }
+    pdc_draw_command_list_internal(ctx, list);
+    pebble_gfx_restore_state(ctx, &saved);
+}
+
 /* --- GDrawCommandList Syscall Shims (4) --- */
 
 static void shim_list_iterate(
@@ -691,13 +726,7 @@ static void shim_list_iterate(
 
 static void shim_list_draw(pebble_gcontext_t *ctx, pebble_gdraw_command_list_t *list) {
     pebble_rt_record_syscall(PEBBLE_SYS_GDRAW_COMMAND_LIST_DRAW, true);
-    if (ctx == NULL || list == NULL) {
-        return;
-    }
-    pebble_gcontext_state_t saved;
-    pebble_gfx_save_state(ctx, &saved);
-    pdc_draw_command_list_internal(ctx, list);
-    pebble_gfx_restore_state(ctx, &saved);
+    pdc_draw_command_list_with_offset(ctx, list, (pebble_gpoint_t){0, 0});
 }
 
 static pebble_gdraw_command_t *shim_list_get_command(
@@ -719,21 +748,13 @@ static uint32_t shim_list_get_num_commands(pebble_gdraw_command_list_t *list) {
 
 static pebble_gdraw_command_image_t *shim_image_create_with_resource(uint32_t resource_id) {
     pebble_rt_record_syscall(PEBBLE_SYS_GDRAW_COMMAND_IMAGE_CREATE_WITH_RESOURCE, true);
-    uint32_t abs_off = 0u;
-    uint32_t length = 0u;
-    if (!pebble_res_lookup_id(resource_id, &abs_off, &length) || length < 8u) {
-        return NULL;
-    }
-    uint8_t *buf = (uint8_t *)pebble_rt_alloc_data((size_t)length);
+    size_t len = 0u;
+    uint8_t *buf = pdc_load_resource_bytes(resource_id, &len);
     if (buf == NULL) {
         return NULL;
     }
-    size_t got = pebble_res_read_abs(abs_off, buf, (size_t)length);
-    pebble_gdraw_command_image_t *img = NULL;
-    if (got == (size_t)length) {
-        img = pebble_pdc_image_create_from_buffer(buf, (size_t)length);
-    }
-    pebble_rt_free_data(buf, (size_t)length);
+    pebble_gdraw_command_image_t *img = pebble_pdc_image_create_from_buffer(buf, len);
+    pebble_rt_free_data(buf, len);
     return img;
 }
 
@@ -769,20 +790,9 @@ static void shim_image_draw(
     pebble_gdraw_command_image_t *image,
     pebble_gpoint_t offset) {
     pebble_rt_record_syscall(PEBBLE_SYS_GDRAW_COMMAND_IMAGE_DRAW, true);
-    if (ctx == NULL || image == NULL) {
-        return;
+    if (image != NULL) {
+        pdc_draw_command_list_with_offset(ctx, &image->command_list, offset);
     }
-    pebble_gcontext_state_t saved;
-    pebble_gfx_save_state(ctx, &saved);
-
-    pebble_gpoint_t orig = pebble_gfx_get_origin(ctx);
-    orig.x = (int16_t)(orig.x + offset.x);
-    orig.y = (int16_t)(orig.y + offset.y);
-    pebble_gfx_set_origin_internal(ctx, orig);
-
-    pdc_draw_command_list_internal(ctx, &image->command_list);
-
-    pebble_gfx_restore_state(ctx, &saved);
 }
 
 static pebble_gsize_t shim_image_get_bounds_size(pebble_gdraw_command_image_t *image) {
@@ -812,20 +822,9 @@ static void shim_frame_draw(
     pebble_gpoint_t offset) {
     (void)sequence;
     pebble_rt_record_syscall(PEBBLE_SYS_GDRAW_COMMAND_FRAME_DRAW, true);
-    if (ctx == NULL || frame == NULL) {
-        return;
+    if (frame != NULL) {
+        pdc_draw_command_list_with_offset(ctx, &frame->command_list, offset);
     }
-    pebble_gcontext_state_t saved;
-    pebble_gfx_save_state(ctx, &saved);
-
-    pebble_gpoint_t orig = pebble_gfx_get_origin(ctx);
-    orig.x = (int16_t)(orig.x + offset.x);
-    orig.y = (int16_t)(orig.y + offset.y);
-    pebble_gfx_set_origin_internal(ctx, orig);
-
-    pdc_draw_command_list_internal(ctx, &frame->command_list);
-
-    pebble_gfx_restore_state(ctx, &saved);
 }
 
 static void shim_frame_set_duration(pebble_gdraw_command_frame_t *frame, uint32_t duration) {
@@ -849,21 +848,13 @@ static pebble_gdraw_command_list_t *shim_frame_get_command_list(pebble_gdraw_com
 
 static pebble_gdraw_command_sequence_t *shim_sequence_create_with_resource(uint32_t resource_id) {
     pebble_rt_record_syscall(PEBBLE_SYS_GDRAW_COMMAND_SEQUENCE_CREATE_WITH_RESOURCE, true);
-    uint32_t abs_off = 0u;
-    uint32_t length = 0u;
-    if (!pebble_res_lookup_id(resource_id, &abs_off, &length) || length < 8u) {
-        return NULL;
-    }
-    uint8_t *buf = (uint8_t *)pebble_rt_alloc_data((size_t)length);
+    size_t len = 0u;
+    uint8_t *buf = pdc_load_resource_bytes(resource_id, &len);
     if (buf == NULL) {
         return NULL;
     }
-    size_t got = pebble_res_read_abs(abs_off, buf, (size_t)length);
-    pebble_gdraw_command_sequence_t *seq = NULL;
-    if (got == (size_t)length) {
-        seq = pebble_pdc_sequence_create_from_buffer(buf, (size_t)length);
-    }
-    pebble_rt_free_data(buf, (size_t)length);
+    pebble_gdraw_command_sequence_t *seq = pebble_pdc_sequence_create_from_buffer(buf, len);
+    pebble_rt_free_data(buf, len);
     return seq;
 }
 
@@ -972,12 +963,6 @@ static uint32_t shim_sequence_get_total_duration(pebble_gdraw_command_sequence_t
 static uint32_t shim_sequence_get_num_frames(pebble_gdraw_command_sequence_t *sequence) {
     pebble_rt_record_syscall(PEBBLE_SYS_GDRAW_COMMAND_SEQUENCE_GET_NUM_FRAMES, true);
     return (sequence != NULL) ? sequence->num_frames : 0u;
-}
-
-void pebble_pdc_reset(void) {
-}
-
-void pebble_pdc_deinit(void) {
 }
 
 void pebble_pdc_register_syscalls(void **table) {

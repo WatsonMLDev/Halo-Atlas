@@ -61,6 +61,7 @@ class RunnerOptions:
     config: str | None = None
     configure: bool = False
     no_browser: bool = False
+    clock_12h: bool = False
 
 
 def _resolve_config_payload(config: str | None) -> str | None:
@@ -382,6 +383,8 @@ class PebbleRunnerSession:
                 cmd.extend(["--proto-fd", str(runner_sock.fileno())])
             if opts.trace:
                 cmd.append("--trace")
+            if opts.clock_12h:
+                cmd.append("--clock-12h")
             if opts.time_epoch is not None:
                 cmd.extend(["--time-epoch", str(int(opts.time_epoch))])
             if opts.tick_step is not None:

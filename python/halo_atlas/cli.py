@@ -141,6 +141,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fps", type=float, default=30.0, help="Recording frame rate (default: 30)")
     parser.add_argument("--time-epoch", type=int, default=None, help="Simulated starting UTC epoch seconds")
     parser.add_argument("--tick-step", type=int, default=None, help="Advance simulated clock by N seconds/frame")
+    parser.add_argument("--clock-12h", action="store_true", help="Report 12-hour clock preference (clock_is_24h_style() == false)")
     parser.add_argument("--max-frames", type=int, default=None, help="Stop after flushing N frames")
     parser.add_argument("--trace", action="store_true", help="Log every invoked PebbleOS syscall")
     parser.add_argument(
@@ -181,6 +182,7 @@ def main(argv: list[str] | None = None) -> int:
         lon=args.lon,
         config=args.config,
         configure=args.configure,
+        clock_12h=args.clock_12h,
     )
     lua_code = _build_lua_launcher(args.pbw, options)
 
