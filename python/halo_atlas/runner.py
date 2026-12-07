@@ -185,6 +185,7 @@ class PebbleRunnerSession:
         runner_bin: str | Path | None = None,
         stop_event: threading.Event | None = None,
         on_open_url: Callable[[str], None] | None = None,
+        on_log: Callable[[str], None] | None = None,
     ) -> None:
         self._input_path = Path(pbw_or_bin)
         self._on_frame = on_frame
@@ -192,6 +193,7 @@ class PebbleRunnerSession:
         self._runner_bin = Path(runner_bin) if runner_bin is not None else default_runner_path()
         self._stop_event = stop_event or threading.Event()
         self._on_open_url = on_open_url
+        self._on_log = on_log
         self._proc: subprocess.Popen[bytes] | None = None
         self._companion_proc: subprocess.Popen[bytes] | None = None
         self._pending_input: list[bytes] = []
@@ -351,16 +353,20 @@ class PebbleRunnerSession:
                         line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
                         if line.startswith("HALO_ATLAS_OPEN_URL:"):
                             url = line[len("HALO_ATLAS_OPEN_URL:") :]
+                            if self._on_log is not None:
+                                self._on_log(f"[pebble-js] openURL: {url}")
                             if self._on_open_url is not None:
                                 self._on_open_url(url)
+                        elif self._on_log is not None:
+                            self._on_log(f"[pebble-js] {line}")
 
                 def _drain_companion_stderr() -> None:
                     assert companion_proc is not None and companion_proc.stderr is not None
-                    while True:
-                        chunk = companion_proc.stderr.read(4096)
-                        if not chunk:
-                            break
-                        stderr_chunks.append(chunk)
+                    for raw_line in companion_proc.stderr:
+                        stderr_chunks.append(raw_line)
+                        if self._on_log is not None:
+                            line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                            self._on_log(f"[pebble-js:err] {line}")
 
                 t_out = threading.Thread(target=_drain_companion_stdout, daemon=True)
                 t_err = threading.Thread(target=_drain_companion_stderr, daemon=True)
@@ -420,11 +426,11 @@ class PebbleRunnerSession:
 
             def _drain_stderr() -> None:
                 assert proc.stderr is not None
-                while True:
-                    chunk = proc.stderr.read(4096)
-                    if not chunk:
-                        break
-                    stderr_chunks.append(chunk)
+                for raw_line in proc.stderr:
+                    stderr_chunks.append(raw_line)
+                    if self._on_log is not None:
+                        line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                        self._on_log(f"[pebble-runner] {line}")
 
             stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
             stderr_thread.start()

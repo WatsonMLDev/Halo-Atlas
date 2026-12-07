@@ -186,7 +186,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     lua_code = _build_lua_launcher(args.pbw, options)
 
-    with AtlasHaloEmulator() as emu:
+    with AtlasHaloEmulator(on_log=lambda line: print(line, flush=True)) as emu:
         emu.load_lua_source("main.lua", lua_code)
         recorder = None
         if args.record is not None:

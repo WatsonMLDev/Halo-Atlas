@@ -77,6 +77,7 @@ def _install_pebble_table(
     runner_bin: str | Path | None = None,
     on_frame_shown: Callable[[Image.Image], None] | None = None,
     on_open_url: Callable[[str], None] | None = None,
+    on_log: Callable[[str], None] | None = None,
 ) -> tuple[Callable[[], None], Callable[[], None]]:
     session_lock = threading.Lock()
     active_session: dict[str, PebbleRunnerSession | None] = {"current": None}
@@ -118,6 +119,7 @@ def _install_pebble_table(
             runner_bin=runner_bin,
             stop_event=session_stop,
             on_open_url=on_open_url,
+            on_log=on_log,
         )
         with session_lock:
             active_session["current"] = session
@@ -179,6 +181,7 @@ def attach_pebble_runtime(
     runner_bin: str | Path | None = None,
     on_frame_shown: Callable[[Image.Image], None] | None = None,
     on_open_url: Callable[[str], None] | None = None,
+    on_log: Callable[[str], None] | None = None,
 ) -> HaloEmulator:
     """Non-invasively attach `frame.pebble` onto any HaloEmulator, surviving connect()/start()."""
     if getattr(emulator, "_atlas_attached", False):
@@ -195,6 +198,7 @@ def attach_pebble_runtime(
             runner_bin=runner_bin,
             on_frame_shown=on_frame_shown,
             on_open_url=on_open_url,
+            on_log=on_log,
         )
         stop_holder["stop"] = stop_fn
 
@@ -214,6 +218,7 @@ def attach_pebble_runtime(
             runner_bin=runner_bin,
             on_frame_shown=on_frame_shown,
             on_open_url=on_open_url,
+            on_log=on_log,
         )
         stop_holder["stop"] = stop_fn
     return emulator
@@ -230,11 +235,13 @@ class AtlasHaloEmulator(HaloEmulator):
         runner_bin: str | Path | None = None,
         on_frame_shown: Callable[[Image.Image], None] | None = None,
         on_open_url: Callable[[str], None] | None = None,
+        on_log: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(sandbox_dir=sandbox_dir, print_handler=print_handler)
         self._runner_bin = runner_bin
         self._on_frame_shown = on_frame_shown
         self._on_open_url = on_open_url
+        self._on_log = on_log
         self._pebble_stop: Callable[[], None] | None = None
         self._pebble_configure: Callable[[], None] | None = None
 
@@ -249,6 +256,7 @@ class AtlasHaloEmulator(HaloEmulator):
             runner_bin=self._runner_bin,
             on_frame_shown=self._on_frame_shown,
             on_open_url=self._on_open_url,
+            on_log=self._on_log,
         )
 
     def configure_pebble(self) -> None:

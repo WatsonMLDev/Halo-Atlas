@@ -646,8 +646,11 @@ function main() {
   }
 
   let activeConfigServer = null;
-  function closeActiveConfigServer() {
+  function closeActiveConfigServer(reason = "unspecified") {
     if (activeConfigServer) {
+      const addr = activeConfigServer.address();
+      const port = typeof addr === "object" && addr ? addr.port : "?";
+      console.error(`[DEBUG-cfg] closing config server on port ${port} (reason=${reason})`);
       try {
         activeConfigServer.close();
       } catch {
@@ -657,9 +660,10 @@ function main() {
     }
   }
 
-  function shutdown(endSocket = false) {
+  function shutdown(endSocket = false, reason = "unspecified") {
+    console.error(`[DEBUG-cfg] companion shutdown (reason=${reason})`);
     flushStorage();
-    closeActiveConfigServer();
+    closeActiveConfigServer(`shutdown:${reason}`);
     if (endSocket) {
       sock.end();
     }
@@ -700,12 +704,13 @@ function main() {
       };
     },
     openURL(url) {
-      closeActiveConfigServer();
+      closeActiveConfigServer("openURL");
       const rawUrl = String(url);
       const dataPage = decodeDataHtmlUri(rawUrl);
       let callbackUrl = "";
       const server = http.createServer((req, res) => {
         const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+        console.error(`[DEBUG-cfg] HTTP ${req.method} ${req.url}`);
         if (req.method === "GET" && reqUrl.pathname === "/config" && dataPage !== null) {
           const renderedHtml = dataPage.html.replaceAll("pebblejs://close#", callbackUrl);
           res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
@@ -719,7 +724,7 @@ function main() {
             const response = Buffer.concat(chunks).toString("utf8");
             res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
             res.end("Configuration saved. You can close this tab.");
-            closeActiveConfigServer();
+            closeActiveConfigServer(`POST ${reqUrl.pathname}`);
             emitPebbleEvent("webviewclosed", { type: "webviewclosed", response });
           });
           return;
@@ -733,7 +738,7 @@ function main() {
           if (direct !== null) {
             res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
             res.end("Configuration saved. You can close this tab.");
-            closeActiveConfigServer();
+            closeActiveConfigServer(`GET ${reqUrl.pathname} (direct)`);
             emitPebbleEvent("webviewclosed", { type: "webviewclosed", response: direct });
             return;
           }
@@ -863,7 +868,7 @@ fetch("/submit", { method: "POST", body: hash }).then(() => {
             }
           }
         } else if (cmd === RUN_STATE_STOP) {
-          shutdown(true);
+          shutdown(true, "RUN_STATE_STOP");
         }
       }
       return;
@@ -911,8 +916,8 @@ fetch("/submit", { method: "POST", body: hash }).then(() => {
     }
   });
 
-  sock.on("end", () => shutdown(false));
-  sock.on("error", () => shutdown(false));
+  sock.on("end", () => shutdown(false, "sock.end"));
+  sock.on("error", (err) => shutdown(false, `sock.error:${err && err.message}`));
 
   if (process.stdin && !process.stdin.destroyed) {
     const rl = readline.createInterface({ input: process.stdin });
