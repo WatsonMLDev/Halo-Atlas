@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from pathlib import Path
+import queue
 import threading
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from halo_emulator import HaloEmulator
 from halo_emulator.event_queue import Event
+from halo_emulator.lua_runtime import _GUARD_LUA, _guard_table
 from PIL import Image
 
 from halo_atlas.runner import FRAME_WIDTH, PebbleRunnerSession, RunnerOptions
@@ -71,6 +74,50 @@ def _options_from_lua(opts: Any, *, default_persist_dir: Path | None = None) -> 
     )
 
 
+@contextmanager
+def _route_pebble_inputs(emulator: HaloEmulator, session: PebbleRunnerSession) -> Iterator[None]:
+    """Route Halo button/tap events directly to the active Watchapp without racing 3.0.0 dispatch_pending."""
+    pebble_inputs: queue.Queue[bytes] = queue.Queue()
+    pump_done = threading.Event()
+    orig_put = emulator._event_queue.put
+    pump_thread: threading.Thread | None = None
+
+    def _routed_put(ev: Event) -> None:
+        if ev.type == "stop":
+            session.stop()
+            orig_put(ev)
+            return
+        wire = _event_to_runner_bytes(ev)
+        if wire is not None:
+            pebble_inputs.put_nowait(wire)
+            return
+        orig_put(ev)
+
+    def _pump_inputs() -> None:
+        while not pump_done.is_set():
+            if emulator._stop_event.is_set():
+                session.stop()
+                break
+            try:
+                wire = pebble_inputs.get(timeout=0.02)
+            except queue.Empty:
+                continue
+            session.send_input(wire)
+
+    try:
+        emulator._event_queue.put = _routed_put  # type: ignore[method-assign]
+        for ev in emulator._event_queue.drain():
+            _routed_put(ev)
+        pump_thread = threading.Thread(target=_pump_inputs, daemon=True, name="halo-pebble-input")
+        pump_thread.start()
+        yield
+    finally:
+        emulator._event_queue.put = orig_put  # type: ignore[method-assign]
+        pump_done.set()
+        if pump_thread is not None and pump_thread.is_alive():
+            pump_thread.join(timeout=1.0)
+
+
 def _install_pebble_table(
     emulator: HaloEmulator,
     *,
@@ -124,41 +171,15 @@ def _install_pebble_table(
         with session_lock:
             active_session["current"] = session
 
-        pump_done = threading.Event()
-        deferred_events: list[Event] = []
-
-        def _pump_inputs() -> None:
-            while not pump_done.is_set():
-                if emulator._stop_event.is_set():
-                    session.stop()
-                    break
-                ev = emulator._event_queue.get_nowait()
-                if ev is None:
-                    pump_done.wait(0.005)
-                    continue
-                if ev.type == "stop":
-                    session.stop()
-                    deferred_events.append(ev)
-                    break
-                wire = _event_to_runner_bytes(ev)
-                if wire is not None:
-                    session.send_input(wire)
-                else:
-                    deferred_events.append(ev)
-
-        pump_thread = threading.Thread(target=_pump_inputs, daemon=True, name="halo-pebble-input")
-        pump_thread.start()
         try:
-            summary = session.run()
+            with _route_pebble_inputs(emulator, session):
+                summary = session.run()
         finally:
-            pump_done.set()
-            pump_thread.join(timeout=1.0)
-            for ev in deferred_events:
-                emulator._event_queue.put(ev)
             with session_lock:
                 if active_session["current"] is session:
                     active_session["current"] = None
 
+        emulator._system.check_stop()
         if summary.returncode != 0:
             raise RuntimeError(
                 f"pebble-runner exited with code {summary.returncode}:\n{summary.stderr.strip()}"
@@ -171,6 +192,8 @@ def _install_pebble_table(
     pebble_tbl.run = _pebble_run
     pebble_tbl.stop = _pebble_stop
     pebble_tbl.configure = _pebble_configure
+    wrap = rt.execute(_GUARD_LUA)(emulator._system.dispatch_pending)
+    _guard_table(rt, pebble_tbl, emulator._system, wrap)
     rt.globals().frame.pebble = pebble_tbl
     return _pebble_stop, _pebble_configure
 

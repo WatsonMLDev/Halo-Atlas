@@ -107,9 +107,9 @@ uv run halo-atlas path/to/any-app.pbw --trace
 `Halo-Atlas` is a drop-in Zephyr module (`zephyr/module.yml`) requiring **zero edits** to `halo-firmware`:
 
 ```bash
-west build -b halo applications/halo -- \
+west build -b halo applications/halo -p --sysbuild -- \
     -DZEPHYR_EXTRA_MODULES=/path/to/Halo-Atlas \
-    -DCONFIG_PEBBLE_COMPAT=y
+    -Dhalo_CONFIG_PEBBLE_COMPAT=y
 ```
 
 ### Verified Firmware & Cortex-M55 QEMU Gate Results
@@ -119,7 +119,7 @@ Run both Docker gates via `make zephyr-gate` (uses `ghcr.io/brilliantlabsar/halo
 | Gate | Target | Verified Result |
 |------|--------|-----------------|
 | **Cortex-M55 QEMU** | `mps3_an547` (`CONFIG_FP_HARDABI=y`, `CONFIG_ARM_MPU=y`) | Loads & runs unmodified `test-app.pbw` from ITCM (`0x10070000`, 851 syscalls, 2 frames, 0 extra MPU slots) and DTCM (`0x30000120`, clears `XN`/`PXN` via 2 split slots, wakes via `k_timer`/`k_sem`, exits via ISR `k_msgq`, restores slots `14 -> 12 -> 14`). Peak stack: **3,256 / 8,192 B**. |
-| **`halo-firmware`** | `-b halo` (`arm-zephyr-eabi-gcc 12.2.0`, `CONFIG_FP_HARDABI=y`) | Links cleanly with **0 warnings**: `34.11%` Flash, `99.42%` static RAM (`+18.2 KB` total; **AppMessage**, **PDC**, and `Animation` pools allocate transiently via `halo_malloc`). |
+| **`halo-firmware`** | `-b halo --sysbuild` (`v0.8.34`, `arm-zephyr-eabi-gcc 12.2.0`, `CONFIG_FP_HARDABI=y`) | Links & signs OTA `slot0` cleanly with **0 warnings**: `97.42%` Debug `slot0` Flash (`738,204 B / 740 KB`), `98.55%` static RAM (`863,836 B / 856 KB`, **`+5.4 KB`** total, `12.4 KB` free; **AppMessage**, **PDC**, `Animation`, resource table, and persist pools allocate transiently via `halo_malloc`). |
 
 ---
 

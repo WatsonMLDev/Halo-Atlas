@@ -3,6 +3,7 @@
 import pathlib
 import subprocess
 import tempfile
+import threading
 import unittest
 import zipfile
 
@@ -327,6 +328,154 @@ int main(void) {
             )
             self.assertEqual(rc_mp4, 0)
             self.assertTrue(mp4_out.is_file() and mp4_out.stat().st_size > 1000)
+
+    def test_halo_emulator_3_guard_error_string_and_halo_memory_coexistence(self) -> None:
+        """frame.pebble.* errors surface as Lua strings (matching 3.0.0 _guard_table) and coexist with halo/memory."""
+        from halo_atlas.emulator import AtlasHaloEmulator
+
+        with AtlasHaloEmulator(print_handler=None) as emu:
+            emu.connect()
+            ok, err_type, err_msg, same_alias, mem_total = emu.execute_lua(
+                """
+                local ok, err = pcall(frame.pebble.run, '/nonexistent/missing.pbw')
+                local mem = frame.memory()
+                return ok, type(err), tostring(err), (halo.pebble == frame.pebble), mem.total
+                """
+            )
+            self.assertFalse(ok)
+            self.assertEqual(err_type, "string", f"expected Lua string error, got {err_type!r}: {err_msg!r}")
+            self.assertTrue(same_alias)
+            self.assertGreater(mem_total, 0)
+
+    def test_cli_lua_launcher_wakes_display_out_of_power_save(self) -> None:
+        """Generated CLI Lua launcher calls frame.display.power_save(false) so real v0.8.34 hardware wakes."""
+        from halo_atlas.cli import _build_lua_launcher
+        from halo_atlas.emulator import AtlasHaloEmulator
+        from halo_atlas.runner import RunnerOptions
+
+        launcher_lua = _build_lua_launcher(TEST_PBW, RunnerOptions(max_frames=1))
+        with AtlasHaloEmulator(print_handler=None) as emu:
+            emu.connect()
+            self.assertTrue(emu.execute_lua("return frame.display.power_save()"))
+            emu.execute_lua(launcher_lua)
+            self.assertFalse(emu.execute_lua("return frame.display.power_save()"))
+
+    def test_pebble_run_routes_button_without_lua_dispatch_race_and_preserves_ancs(self) -> None:
+        """During frame.pebble.run(), button inputs route to the Watchapp without racing 3.0.0 dispatch_pending or dropping ANCS."""
+        from halo_atlas.emulator import AtlasHaloEmulator
+
+        c_src = r"""
+#include <stdint.h>
+#include <stdbool.h>
+
+typedef struct { uint8_t argb; } GColor8;
+typedef struct Window Window;
+typedef void *ClickRecognizerRef;
+typedef void (*ClickHandler)(ClickRecognizerRef, void *);
+typedef void (*ClickConfigProvider)(void *);
+
+extern Window *window_create(void);
+extern void window_destroy(Window *);
+extern void window_set_background_color(Window *, GColor8);
+extern void window_set_click_config_provider(Window *, ClickConfigProvider);
+extern void window_stack_push(Window *, bool);
+extern void window_single_click_subscribe(uint8_t, ClickHandler);
+extern void app_event_loop(void);
+
+static Window *s_win;
+static void on_select(ClickRecognizerRef rec, void *ctx) {
+    (void)rec; (void)ctx;
+    window_set_background_color(s_win, (GColor8){0xCC}); /* Green */
+}
+static void click_cfg(void *ctx) {
+    (void)ctx;
+    window_single_click_subscribe(2, on_select); /* BUTTON_ID_SELECT = 2 */
+}
+int main(void) {
+    s_win = window_create();
+    window_set_background_color(s_win, (GColor8){0xF0}); /* Red */
+    window_set_click_config_provider(s_win, click_cfg);
+    window_stack_push(s_win, false);
+    app_event_loop();
+    window_destroy(s_win);
+    return 0;
+}
+"""
+        app_bin = build_pebble_app_bin(c_src, app_name="EventRouteTest")
+        with tempfile.TemporaryDirectory() as tmp:
+            pbw_path = pathlib.Path(tmp) / "event_route.pbw"
+            _pack_pbw(pbw_path, "chalk", app_bin)
+
+            injected = [False]
+
+            def _on_frame(_img: Image.Image) -> None:
+                if not injected[0]:
+                    injected[0] = True
+                    # Inject button + ANCS right before lua_on_frame calls frame.memory()
+                    emu.inject_ancs_notification(title="Ping", message="Hi")
+                    emu.inject_button_single()
+
+            with AtlasHaloEmulator(print_handler=None, on_frame_shown=_on_frame) as emu:
+                emu.set_ancs_available(True)
+                emu.connect()
+                watchdog = threading.Timer(3.0, emu.stop)
+                watchdog.start()
+                try:
+                    frames, lua_btn_clicks, ancs_seen = emu.execute_lua(
+                        f"""
+                        local lua_btn_clicks = 0
+                        local ancs_seen = 0
+                        frame.button.single(function() lua_btn_clicks = lua_btn_clicks + 1 end)
+                        frame.ancs.notification_callback(function(n) ancs_seen = ancs_seen + 1 end)
+                        local n = frame.pebble.run('{pbw_path.as_posix()}', {{
+                            max_frames = 2,
+                            on_frame = function(i)
+                                if i == 1 then local _ = frame.memory() end
+                            end,
+                        }})
+                        -- Unregister callbacks before returning so _idle() won't hold emulator alive
+                        frame.button.single(nil)
+                        frame.ancs.notification_callback(nil)
+                        return n, lua_btn_clicks, ancs_seen
+                        """
+                    )
+                finally:
+                    watchdog.cancel()
+                self.assertEqual(frames, 2)
+                self.assertEqual(lua_btn_clicks, 0, "button_single must not be stolen by Lua dispatch_pending")
+                self.assertEqual(ancs_seen, 1, "ANCS notification must be preserved during Watchapp execution")
+                arr = np.array(emu.get_framebuffer().convert("RGB"))
+                self.assertEqual(tuple(int(c) for c in arr[128, 128]), (0, 255, 0))
+
+    def test_emulator_stop_unwinds_through_pcall_on_frame_pebble(self) -> None:
+        """emu.stop() during frame.pebble.run() unwinds as a pcall-proof stop matching halo-emulator 3.0.0."""
+        from halo_atlas.emulator import AtlasHaloEmulator
+
+        stopped_once = [False]
+
+        def _on_frame(_img: Image.Image) -> None:
+            if not stopped_once[0]:
+                stopped_once[0] = True
+                threading.Timer(0.05, emu.stop).start()
+
+        with AtlasHaloEmulator(print_handler=None, on_frame_shown=_on_frame) as emu:
+            pbw_lua_path = str(TEST_PBW).replace("\\", "/")
+            emu.load_lua_source(
+                "main.lua",
+                f"""
+                reached_after_stop = false
+                pcall(function()
+                    frame.pebble.run('{pbw_lua_path}', {{ max_frames = 0 }})
+                end)
+                -- Even if pcall caught the stop, the next frame.pebble.* call must re-raise stop
+                frame.pebble.stop()
+                reached_after_stop = true
+                """,
+            )
+            emu.start("main.lua")
+            emu.wait(timeout=5.0)
+            self.assertTrue(stopped_once[0], "expected frame 1 before stop()")
+            self.assertFalse(emu.execute_lua("return reached_after_stop"))
 
 
 if __name__ == "__main__":

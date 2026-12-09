@@ -21,7 +21,7 @@ requires-dist = [{ name = "halo-emulator", extras = ["video"], editable = "brill
 
 [[package]]
 name = "halo-emulator"
-version = "2.3.0"
+version = "3.0.0"
 source = { editable = "brilliant_sdk/python/packages/halo_emulator" }
 dependencies = [
     { name = "lupa" },

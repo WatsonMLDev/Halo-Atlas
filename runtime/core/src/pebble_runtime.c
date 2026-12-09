@@ -370,6 +370,8 @@ pebble_status_t pebble_runtime_run(
     pebble_services_reset();
     pebble_anim_deinit();
     pebble_app_message_deinit();
+    pebble_persist_deinit();
+    pebble_res_deinit();
     pebble_gfx_deinit();
     pebble_stdlib_deinit();
     g_active_ctx.hal = NULL;

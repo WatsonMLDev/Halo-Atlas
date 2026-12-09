@@ -88,7 +88,7 @@ PY
 }
 
 run_halo_gate() {
-    echo "=== [Gate 2] halo-firmware (-b halo, arm-zephyr-eabi-gcc, CONFIG_FP_HARDABI=y) ==="
+    echo "=== [Gate 2] halo-firmware (-b halo --sysbuild, Debug OTA slot0 740 KB / DTCM 856 KB, CONFIG_FP_HARDABI=y) ==="
     local extra_mount=()
     local sync_cmd=""
     if [[ -d "${HALO_FIRMWARE_DIR}" ]]; then
@@ -104,10 +104,10 @@ run_halo_gate() {
             ${sync_cmd}
             cd /opt/workspace/project
             export ZEPHYR_TOOLCHAIN_VARIANT=zephyr
-            west build -b halo applications/halo -d /tmp/build-halo -p -- \
+            west build -b halo applications/halo -d /tmp/build-halo -p --sysbuild -- \
                 -DZEPHYR_EXTRA_MODULES=/halo_atlas \
-                -DCONFIG_PEBBLE_COMPAT=y \
-                -DCONFIG_PEBBLE_COMPAT_KEEP_ENTRYPOINTS=y
+                -Dhalo_CONFIG_PEBBLE_COMPAT=y \
+                -Dhalo_CONFIG_PEBBLE_COMPAT_KEEP_ENTRYPOINTS=y
             NM_BIN=\"\$(command -v arm-zephyr-eabi-nm || true)\"
             if [[ -z \"\${NM_BIN}\" && -n \"\${ZEPHYR_SDK_INSTALL_DIR:-}\" ]]; then
                 NM_BIN=\"\${ZEPHYR_SDK_INSTALL_DIR}/arm-zephyr-eabi/bin/arm-zephyr-eabi-nm\"
@@ -115,7 +115,7 @@ run_halo_gate() {
             if [[ -z \"\${NM_BIN}\" || ! -x \"\${NM_BIN}\" ]]; then
                 NM_BIN=\"\$(find /opt/toolchains -name arm-zephyr-eabi-nm -type f 2>/dev/null | head -n 1)\"
             fi
-            \"\${NM_BIN}\" /tmp/build-halo/zephyr/zephyr.elf \
+            \"\${NM_BIN}\" /tmp/build-halo/halo/zephyr/zephyr.elf \
                 | grep -E ' (pebble_runtime_run|pebble_zephyr_hal_init|pebble_loader_exec|pebble_syscall_table_init_defaults)$'
         "
 }

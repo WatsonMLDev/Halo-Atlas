@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Native PebbleOS binary compatibility runtime for Brilliant Labs Halo"
 requires-python = ">=3.10"
 dependencies = [
-    "halo-emulator[video]",
+    "halo-emulator[video]>=3.0.0",
 ]
 
 [project.scripts]

@@ -163,6 +163,7 @@ void pebble_bitmap_draw_in_rect(pebble_gcontext_t *ctx, const pebble_gbitmap_t *
 
 /* Resource pack (.pbpack) subsystem */
 void pebble_res_reset(const pebble_hal_t *hal);
+void pebble_res_deinit(void);
 void pebble_res_register_syscalls(void **table);
 bool pebble_res_lookup_id(uint32_t resource_id, uint32_t *abs_offset_out, uint32_t *length_out);
 bool pebble_res_lookup_handle(void *handle, uint32_t *abs_offset_out, uint32_t *length_out);
@@ -175,6 +176,7 @@ void pebble_timer_process(uint64_t now_ms);
 
 /* Persistent key-value storage (persist_*) subsystem */
 void pebble_persist_reset(const pebble_hal_t *hal);
+void pebble_persist_deinit(void);
 void pebble_persist_register_syscalls(void **table);
 
 /* Dictionary (dict_*) subsystem */

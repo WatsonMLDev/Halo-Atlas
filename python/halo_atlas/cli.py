@@ -66,7 +66,7 @@ def _build_lua_launcher(pbw_path: Path, options: RunnerOptions) -> str:
     if options.no_browser:
         opts.append("no_browser = true")
     opts_lua = "{ " + ", ".join(opts) + " }"
-    return f"frame.pebble.run('{escaped}', {opts_lua})\n"
+    return f"frame.display.power_save(false)\nframe.pebble.run('{escaped}', {opts_lua})\n"
 
 
 def _atlas_pygame_window(emulator: AtlasHaloEmulator, stop_event: threading.Event) -> None:

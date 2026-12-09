@@ -127,3 +127,20 @@ Verified end-to-end inside `ghcr.io/brilliantlabsar/halo-firmware-ci:latest` (Ze
    * Zephyr VFS (`<zephyr/fs/fs.h>`) has no `FS_O_TRUNC` flag; `zephyr_write_persist()` writes to a sibling `.tmp` file (`FS_O_CREATE | FS_O_WRITE` + `fs_truncate(&f, 0)`), checks `fs_close()`, and atomically replaces the target via `fs_rename()`.
    * `halo-firmware/applications/halo/CMakeLists.txt` overwrites `EXTRA_CONF_FILE` with `debug.conf`, so external Kconfig overrides should be passed on the CMake CLI (`-DCONFIG_PEBBLE_COMPAT=y`) or appended to `halo/prj.conf` when vendoring.
    * `tools/gen_syscall_table.py` accepts `--objdump "${CMAKE_OBJDUMP}"` so Zephyr builds use `arm-zephyr-eabi-objdump` rather than the host x86_64 `objdump`.
+
+---
+
+## 6. Upstream `halo-firmware v0.8.34` (`--sysbuild`) & `halo-emulator 3.0.0` Sync Findings
+
+Verified end-to-end against `brilliantlabsAR/halo-firmware@f4c9bfe` (`v0.8.34`) and `brilliantlabsAR/brilliant_sdk@8d21b81` (`halo-emulator 3.0.0`, see [RESEARCH_UPSTREAM_BRILLIANT_SDK_FIRMWARE.md](RESEARCH_UPSTREAM_BRILLIANT_SDK_FIRMWARE.md)):
+
+1. **Real OTA `--sysbuild` Budget & Transient Persist/Resource Refactor:**
+   * Switching Gate 2 in `tools/run_zephyr_gate.sh` to `west build -b halo applications/halo -p --sysbuild` exposed real MCUboot + MCUmgr limits (`slot0_partition` = **`740 KB`** usable Flash, `v0.8.34` Debug `--sysbuild` baseline = `636,624 B` Flash / `858,324 B` static RAM, leaving only `18,220 B` free DTCM RAM).
+   * Moving `pebble_persist.c` (`~9.5 KB`) and `pebble_res.c` (`~4 KB`) buffers from static `.bss` to transient `pebble_rt_alloc_data()` / `pebble_rt_free_data()` cut `pebble_compat`'s static RAM footprint from **`+18.2 KB` → `+5.4 KB`** (`pebble_persist.o`: `4 B` `.bss`, `pebble_res.o`: `12 B` `.bss`), tightening the Cortex-M55 static RAM unit gate to `< 8 KB`.
+   * Verified `v0.8.34` Debug `--sysbuild` with `pebble_compat` linked and signed (`image.py`, **0 warnings** in `pebble_compat`):
+     * `FLASH` (`slot0_partition`): **`738,204 B / 740 KB (97.42%)`** (`19,556 B` / `19.1 KB` free in Debug `slot0`; `~35 KB` in Release `slot0`).
+     * `RAM` (DTCM): **`863,836 B / 856 KB (98.55%)`** (`+5,512 B` / `+5.4 KB`, leaving **`12,708 B` / `12.4 KB`** free static RAM).
+     * `ITCM`: `60,480 B / 512 KB (11.54%)`.
+2. **`halo-emulator 3.0.0` Compatibility Hardening:**
+   * `python/halo_atlas/emulator.py` now guards `frame.pebble.*` via `halo_emulator.lua_runtime`'s `_GUARD_LUA` / `_guard_table` (matching `3.0.0` Lua string errors and `pcall`-proof `stop()` unwinding) and routes Pebble button/tap inputs at `_event_queue.put` so `3.0.0`'s eager `dispatch_pending()` cannot steal Watchapp clicks or drop `Event(type="ancs")`.
+   * `python/halo_atlas/cli.py`'s Lua launcher calls `frame.display.power_save(false)` before `frame.pebble.run(...)` to mirror `v0.8.34` hardware display-wake behavior.

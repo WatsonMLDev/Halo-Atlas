@@ -18,11 +18,12 @@ typedef struct {
     uint32_t crc;
 } pebble_res_entry_t;
 
-static pebble_res_entry_t g_res_entries[PEBBLE_PBPACK_MAX_ENTRIES];
+static pebble_res_entry_t *g_res_entries;
+static uint32_t g_res_capacity;
 static uint32_t g_res_count;
 
 static const pebble_res_entry_t *validate_handle(void *handle) {
-    if (handle == NULL || g_res_count == 0u) {
+    if (handle == NULL || g_res_entries == NULL || g_res_count == 0u) {
         return NULL;
     }
     uintptr_t p = (uintptr_t)handle;
@@ -37,8 +38,17 @@ static const pebble_res_entry_t *validate_handle(void *handle) {
     return (const pebble_res_entry_t *)handle;
 }
 
-void pebble_res_reset(const pebble_hal_t *hal) {
+void pebble_res_deinit(void) {
+    if (g_res_entries != NULL) {
+        pebble_rt_free_data(g_res_entries, (size_t)g_res_capacity * sizeof(pebble_res_entry_t));
+        g_res_entries = NULL;
+    }
+    g_res_capacity = 0u;
     g_res_count = 0u;
+}
+
+void pebble_res_reset(const pebble_hal_t *hal) {
+    pebble_res_deinit();
     if (hal == NULL || hal->read_resource == NULL) {
         return;
     }
@@ -55,6 +65,16 @@ void pebble_res_reset(const pebble_hal_t *hal) {
     if (num_files > PEBBLE_PBPACK_MAX_ENTRIES) {
         num_files = PEBBLE_PBPACK_MAX_ENTRIES;
     }
+
+    size_t alloc_bytes = (size_t)num_files * sizeof(pebble_res_entry_t);
+    g_res_entries = (pebble_res_entry_t *)pebble_rt_alloc_data(alloc_bytes);
+    if (g_res_entries == NULL) {
+        if (hal->log != NULL) {
+            hal->log(hal->ctx, PEBBLE_HAL_LOG_ERROR, "pebble_res: transient entry table allocation failed");
+        }
+        return;
+    }
+    g_res_capacity = num_files;
 
     uint32_t loaded = 0u;
     uint32_t max_rel_end = 0u;
@@ -99,7 +119,7 @@ void pebble_res_reset(const pebble_hal_t *hal) {
 }
 
 bool pebble_res_lookup_id(uint32_t resource_id, uint32_t *abs_offset_out, uint32_t *length_out) {
-    if (resource_id == 0u) {
+    if (resource_id == 0u || g_res_entries == NULL) {
         return false;
     }
     for (uint32_t i = 0u; i < g_res_count; ++i) {
@@ -147,7 +167,7 @@ static size_t load_entry_range(
 
 static void *shim_resource_get_handle(uint32_t resource_id) {
     pebble_rt_record_syscall(PEBBLE_SYS_RESOURCE_GET_HANDLE, true);
-    if (resource_id == 0u) {
+    if (resource_id == 0u || g_res_entries == NULL) {
         return NULL;
     }
     for (uint32_t i = 0u; i < g_res_count; ++i) {
