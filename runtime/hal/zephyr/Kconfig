@@ -28,6 +28,15 @@ config PEBBLE_COMPAT_PROTOCOL_RX_BUF_SIZE
 	  inside pebble_zephyr_ctx_t for companion BLE/PPoGATT transports.
 	  Leave at 0 to add zero static RAM overhead when companion messaging is unused.
 
+config PEBBLE_COMPAT_SYSTEM_FONTS_PATH
+	string "Default LittleFS path for external Pebble System Font Pack (empty disables)"
+	default "/lfs/pebble_system_fonts.psfp"
+	help
+	  Optional LittleFS path to a PSFP System Font Pack read by the Zephyr
+	  HAL when pebble_zephyr_config_t does not override system_font_buf or
+	  system_font_path. A missing or unreadable file falls back silently to
+	  the built-in Dogica font. Set to "" to disable default LittleFS lookup.
+
 config PEBBLE_COMPAT_FALLBACK_EXEC_ARENA_SIZE
 	int "Executable arena size (bytes) when Halo ITCM mem_manager is absent"
 	default 65536

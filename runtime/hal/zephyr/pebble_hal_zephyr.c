@@ -500,33 +500,37 @@ static bool zephyr_poll_event(void *ctx, pebble_hal_event_t *out_event)
 	return false;
 }
 
-static size_t zephyr_read_resource(void *ctx, uint32_t offset, void *dst, size_t len)
+static size_t zephyr_read_slice_or_file(
+	const uint8_t *src_buf,
+	size_t src_len,
+	const char *path,
+	uint32_t offset,
+	void *dst,
+	size_t len)
 {
-	pebble_zephyr_ctx_t *zctx = (pebble_zephyr_ctx_t *)ctx;
-
-	if (zctx == NULL || dst == NULL || len == 0u) {
+	if (dst == NULL || len == 0u) {
 		return 0u;
 	}
 
-	if (zctx->cfg.resource_buf != NULL) {
-		if ((size_t)offset >= zctx->cfg.resource_len) {
+	if (src_buf != NULL && src_len > 0u) {
+		if ((size_t)offset >= src_len) {
 			return 0u;
 		}
-		size_t avail = zctx->cfg.resource_len - (size_t)offset;
+		size_t avail = src_len - (size_t)offset;
 		size_t to_copy = (len < avail) ? len : avail;
-		memcpy(dst, zctx->cfg.resource_buf + offset, to_copy);
+		memcpy(dst, src_buf + offset, to_copy);
 		return to_copy;
 	}
 
 #if defined(CONFIG_FILE_SYSTEM)
-	if (zctx->cfg.resource_path != NULL) {
+	if (path != NULL && path[0] != '\0') {
 		struct fs_file_t f;
 		fs_file_t_init(&f);
-		if (fs_open(&f, zctx->cfg.resource_path, FS_O_READ) < 0) {
+		if (fs_open(&f, path, FS_O_READ) < 0) {
 			return 0u;
 		}
 		size_t got = 0u;
-		if (fs_seek(&f, (off_t)offset, FS_SEEK_SET) == 0) {
+		if (offset == 0u || fs_seek(&f, (off_t)offset, FS_SEEK_SET) == 0) {
 			uint8_t *buf = (uint8_t *)dst;
 			while (got < len) {
 				ssize_t rc = fs_read(&f, buf + got, len - got);
@@ -539,9 +543,52 @@ static size_t zephyr_read_resource(void *ctx, uint32_t offset, void *dst, size_t
 		(void)fs_close(&f);
 		return got;
 	}
+#else
+	ARG_UNUSED(path);
 #endif
 
 	return 0u;
+}
+
+static size_t zephyr_read_resource(void *ctx, uint32_t offset, void *dst, size_t len)
+{
+	pebble_zephyr_ctx_t *zctx = (pebble_zephyr_ctx_t *)ctx;
+
+	if (zctx == NULL) {
+		return 0u;
+	}
+
+	return zephyr_read_slice_or_file(
+		zctx->cfg.resource_buf,
+		zctx->cfg.resource_len,
+		zctx->cfg.resource_path,
+		offset,
+		dst,
+		len);
+}
+
+static size_t zephyr_read_system_font(void *ctx, uint32_t offset, void *dst, size_t len)
+{
+	pebble_zephyr_ctx_t *zctx = (pebble_zephyr_ctx_t *)ctx;
+
+	if (zctx == NULL) {
+		return 0u;
+	}
+
+	const char *path = zctx->cfg.system_font_path;
+#if defined(CONFIG_PEBBLE_COMPAT_SYSTEM_FONTS_PATH)
+	if (path == NULL || path[0] == '\0') {
+		path = CONFIG_PEBBLE_COMPAT_SYSTEM_FONTS_PATH;
+	}
+#endif
+
+	return zephyr_read_slice_or_file(
+		zctx->cfg.system_font_buf,
+		zctx->cfg.system_font_len,
+		path,
+		offset,
+		dst,
+		len);
 }
 
 static size_t zephyr_read_persist(void *ctx, void *dst, size_t max_len)
@@ -761,6 +808,7 @@ void pebble_zephyr_hal_init(
 	hal_out->flush_canvas = zephyr_flush_canvas;
 	hal_out->poll_event = zephyr_poll_event;
 	hal_out->read_resource = zephyr_read_resource;
+	hal_out->read_system_font = zephyr_read_system_font;
 	hal_out->read_persist = zephyr_read_persist;
 	hal_out->write_persist = zephyr_write_persist;
 	hal_out->send_protocol_packet =

@@ -76,6 +76,9 @@ typedef struct pebble_hal {
     /* Read bytes from the loaded app's resource pack (offset + len). */
     size_t (*read_resource)(void *ctx, uint32_t offset, void *dst, size_t len);
 
+    /* Optional: read bytes from an external System Font Pack ("PSFP", offset + len). */
+    size_t (*read_system_font)(void *ctx, uint32_t offset, void *dst, size_t len);
+
     /* Optional: read/write serialized per-app persistent storage blob. */
     size_t (*read_persist)(void *ctx, void *dst, size_t max_len);
     bool (*write_persist)(void *ctx, const void *src, size_t len);
