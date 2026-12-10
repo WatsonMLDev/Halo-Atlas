@@ -3,89 +3,19 @@
 from __future__ import annotations
 
 import pathlib
-import shutil
 import struct
-import subprocess
 import tempfile
 import unittest
 
 import numpy as np
 
 from tests.pbw_builder import build_pebble_app_bin
-
-REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-RUNNER_BIN = REPO_ROOT / "build" / "pebble-runner"
-BUNDLED_PSFP = REPO_ROOT / "python" / "halo_atlas" / "assets" / "pebble_system_fonts.psfp"
-FRAME_MAGIC = b"HALO"
-FRAME_RGB888_BYTES = 256 * 256 * 3
-
-
-def _find_qemu_arm() -> str:
-    qemu = shutil.which("qemu-arm-static") or shutil.which("qemu-arm")
-    if not qemu:
-        raise RuntimeError("qemu-arm-static (or qemu-arm) not found on PATH")
-    return qemu
-
-
-def _parse_streamed_frames(stdout: bytes) -> list[np.ndarray]:
-    frames: list[np.ndarray] = []
-    pos = 0
-    while pos < len(stdout):
-        if pos + 8 > len(stdout) or stdout[pos : pos + 4] != FRAME_MAGIC:
-            raise AssertionError(f"desynchronized frame stream at offset {pos}: {stdout[pos : pos + 8]!r}")
-        (payload_len,) = struct.unpack_from("<I", stdout, pos + 4)
-        if payload_len != FRAME_RGB888_BYTES or pos + 8 + payload_len > len(stdout):
-            raise AssertionError(f"truncated or invalid frame payload size {payload_len} at {pos}")
-        rgb = stdout[pos + 8 : pos + 8 + payload_len]
-        frames.append(np.frombuffer(rgb, dtype=np.uint8).reshape(256, 256, 3).copy())
-        pos += 8 + payload_len
-    return frames
-
-
-def _run_posix_runner(
-    app_bin: bytes,
-    *,
-    system_fonts: pathlib.Path | None = None,
-    resources_pbpack: bytes | None = None,
-    platform: str = "chalk",
-    max_frames: int = 1,
-) -> tuple[int, list[np.ndarray], str]:
-    qemu = _find_qemu_arm()
-    with tempfile.TemporaryDirectory() as tmp:
-        d = pathlib.Path(tmp)
-        bin_path = d / "pebble-app.bin"
-        bin_path.write_bytes(app_bin)
-
-        cmd = [
-            qemu,
-            str(RUNNER_BIN),
-            "--stream-frames",
-            "--platform",
-            platform,
-            "--max-frames",
-            str(max_frames),
-        ]
-        if resources_pbpack is not None:
-            res_path = d / "app_resources.pbpack"
-            res_path.write_bytes(resources_pbpack)
-            cmd.extend(["--resources", str(res_path)])
-        if system_fonts is not None:
-            cmd.extend(["--system-fonts", str(system_fonts)])
-        cmd.append(str(bin_path))
-
-        proc = subprocess.run(cmd, capture_output=True, timeout=30)
-        stderr = proc.stderr.decode("utf-8", errors="replace")
-        frames = _parse_streamed_frames(proc.stdout) if proc.returncode == 0 else []
-        return proc.returncode, frames, stderr
-
-
-def _display_region(frame: np.ndarray, x: int, y: int, w: int, h: int, *, platform: str = "chalk") -> np.ndarray:
-    ox, oy = (56, 44) if platform in ("basalt", "aplite") else (38, 38)
-    return frame[oy + y : oy + y + h, ox + x : ox + x + w]
-
-
-def _count_color(region: np.ndarray, rgb: tuple[int, int, int]) -> int:
-    return int(np.count_nonzero(np.all(region == list(rgb), axis=2)))
+from tests.watchapp_harness import (
+    BUNDLED_PSFP,
+    count_color,
+    display_region,
+    run_posix_runner,
+)
 
 
 class SystemFontsCoreTests(unittest.TestCase):
@@ -195,19 +125,19 @@ int main(void) {
 """
         app_bin = build_pebble_app_bin(c_src, app_name="SysFontFamilies")
 
-        rc_pack, frames_pack, stderr_pack = _run_posix_runner(app_bin, system_fonts=BUNDLED_PSFP)
+        rc_pack, frames_pack, stderr_pack = run_posix_runner(app_bin, system_fonts=BUNDLED_PSFP)
         self.assertEqual(rc_pack, 0, f"runner failed with --system-fonts:\n{stderr_pack}")
         self.assertEqual(len(frames_pack), 1)
         f_pack = frames_pack[0]
 
-        rc_dogica, frames_dogica, stderr_dogica = _run_posix_runner(app_bin, system_fonts=None)
+        rc_dogica, frames_dogica, stderr_dogica = run_posix_runner(app_bin, system_fonts=None)
         self.assertEqual(rc_dogica, 0, f"runner failed without --system-fonts:\n{stderr_dogica}")
         self.assertEqual(len(frames_dogica), 1)
         f_dogica = frames_dogica[0]
 
         # Green metrics-pass indicator swatch at (140, 140) must be set ONLY with the PSFP pack mounted.
-        self.assertEqual(_count_color(_display_region(f_pack, 140, 140, 16, 16), (0, 255, 0)), 256)
-        self.assertEqual(_count_color(_display_region(f_dogica, 140, 140, 16, 16), (0, 255, 0)), 0)
+        self.assertEqual(count_color(display_region(f_pack, 140, 140, 16, 16), (0, 255, 0)), 256)
+        self.assertEqual(count_color(display_region(f_dogica, 140, 140, 16, 16), (0, 255, 0)), 0)
 
         # Every family band must render non-empty white pixels and differ from Dogica fallback.
         for label, box in [
@@ -218,21 +148,21 @@ int main(void) {
             ("Droid Serif 28 Bold", (4, 60, 80, 32)),
             ("Bitham 42 Light (plain)", (4, 96, 60, 44)),
         ]:
-            reg_pack = _display_region(f_pack, *box)
-            reg_dogica = _display_region(f_dogica, *box)
-            self.assertGreater(_count_color(reg_pack, (255, 255, 255)), 20, f"{label} rendered empty")
+            reg_pack = display_region(f_pack, *box)
+            reg_dogica = display_region(f_dogica, *box)
+            self.assertGreater(count_color(reg_pack, (255, 255, 255)), 20, f"{label} rendered empty")
             diff = int(np.count_nonzero(np.any(reg_pack != reg_dogica, axis=2)))
             self.assertGreater(diff, 20, f"{label} did not differ visibly from Dogica fallback")
 
         # Non-ASCII degree symbol "°" renders cleanly with System Font Pack, 0 px under Dogica.
-        deg_pack = _count_color(_display_region(f_pack, 90, 96, 30, 32), (255, 255, 255))
-        deg_dogica = _count_color(_display_region(f_dogica, 90, 96, 30, 32), (255, 255, 255))
+        deg_pack = count_color(display_region(f_pack, 90, 96, 30, 32), (255, 255, 255))
+        deg_dogica = count_color(display_region(f_dogica, 90, 96, 30, 32), (255, 255, 255))
         self.assertGreater(deg_pack, 10, f"expected degree symbol pixels with PSFP, got {deg_pack}")
         self.assertEqual(deg_dogica, 0, f"expected 0 degree symbol pixels in Dogica fallback, got {deg_dogica}")
 
         # Same point size, different families (Droid Serif 28 Bold vs Gothic 28 Bold) must render distinctly.
-        droid_box = _display_region(f_pack, 4, 60, 80, 32)
-        gothic28_box = _display_region(f_pack, 90, 60, 80, 32)
+        droid_box = display_region(f_pack, 4, 60, 80, 32)
+        gothic28_box = display_region(f_pack, 90, 60, 80, 32)
         family_diff = int(np.count_nonzero(np.any(droid_box != gothic28_box, axis=2)))
         self.assertGreater(family_diff, 50, "Droid Serif 28 Bold and Gothic 28 Bold rendered identically")
 
@@ -274,7 +204,6 @@ static void draw_cb(Layer *l, GContext *ctx) {
     (void)l;
     GFont g09 = fonts_get_system_font("RESOURCE_ID_GOTHIC_09");
     GFont g14 = fonts_get_system_font("RESOURCE_ID_GOTHIC_14");
-    GFont g14b = fonts_get_system_font("RESOURCE_ID_GOTHIC_14_BOLD");
     GFont g18b = fonts_get_system_font("RESOURCE_ID_GOTHIC_18_BOLD");
     GFont g24 = fonts_get_system_font("RESOURCE_ID_GOTHIC_24");
     GFont g24b = fonts_get_system_font("RESOURCE_ID_GOTHIC_24_BOLD");
@@ -294,12 +223,13 @@ static void draw_cb(Layer *l, GContext *ctx) {
     if (fonts_get_system_font("RESOURCE_ID_LECO_60_REGULAR_NUMBERS_AM_PM") != leco60r) { g_fail_code = 9; return; }
     if (fonts_get_system_font("RESOURCE_ID_LECO_60_BOLD_NUMBERS_AM_PM") != leco60b) { g_fail_code = 10; return; }
 
-    /* Unknown keys fall back to nearest Gothic size (preferring _BOLD when key mentions BOLD). */
+    /* Unknown keys fall back to nearest Gothic size (preferring _BOLD when sized); sizeless keys default strictly to GOTHIC_14. */
     if (fonts_get_system_font("RESOURCE_ID_UNKNOWN_22") != g24) { g_fail_code = 11; return; }
     if (fonts_get_system_font("RESOURCE_ID_UNKNOWN_20_BOLD") != g18b) { g_fail_code = 12; return; }
     if (fonts_get_system_font("RESOURCE_ID_UNKNOWN_24_BOLD") != g24b) { g_fail_code = 13; return; }
     if (fonts_get_system_font("RESOURCE_ID_MYSTERY_FONT") != g14) { g_fail_code = 14; return; }
-    if (fonts_get_system_font("RESOURCE_ID_MYSTERY_BOLD_FONT") != g14b) { g_fail_code = 15; return; }
+    if (fonts_get_system_font("RESOURCE_ID_UNKNOWN_BOLD") != g14) { g_fail_code = 15; return; }
+    if (fonts_get_system_font("RESOURCE_ID_FOO_BOLD") != g14) { g_fail_code = 19; return; }
 
     /* Handle stability across 40 repeated lookups. */
     for (int i = 0; i < 40; ++i) {
@@ -330,11 +260,11 @@ int main(void) {
 }
 """
         app_bin = build_pebble_app_bin(c_src, app_name="SysFontAliases")
-        rc, frames, stderr = _run_posix_runner(app_bin, system_fonts=BUNDLED_PSFP)
+        rc, frames, stderr = run_posix_runner(app_bin, system_fonts=BUNDLED_PSFP)
         self.assertEqual(rc, 0, f"runner failed:\n{stderr}")
         self.assertIn("App exited cleanly (rc=0,", stderr)
         self.assertEqual(len(frames), 1)
-        self.assertEqual(_count_color(_display_region(frames[0], 10, 10, 20, 20), (0, 255, 0)), 400)
+        self.assertEqual(count_color(display_region(frames[0], 10, 10, 20, 20), (0, 255, 0)), 400)
 
         # Also verify bidirectional GOTHIC_09 -> GOTHIC_9 alias on a custom PSFP pack naming its key "GOTHIC_9".
         from tests.test_resources_bitmaps_fonts_fb import _build_pfo_v3_rle4_font
@@ -391,7 +321,7 @@ int main(void) {
         with tempfile.TemporaryDirectory() as tmp:
             psfp_path = pathlib.Path(tmp) / "g9.psfp"
             psfp_path.write_bytes(bytes(psfp_g9))
-            rc9, frames9, stderr9 = _run_posix_runner(g9_bin, system_fonts=psfp_path)
+            rc9, frames9, stderr9 = run_posix_runner(g9_bin, system_fonts=psfp_path)
             self.assertEqual(rc9, 0, stderr9)
             self.assertIn("App exited cleanly (rc=0,", stderr9)
             self.assertEqual(len(frames9), 1)
@@ -502,7 +432,7 @@ int main(void) {
         app_bin = build_pebble_app_bin(c_src, app_name="CoexistFonts")
         pbpack = _build_pbpack([pfo_v2, pfo_v3])
 
-        rc, frames, stderr = _run_posix_runner(app_bin, system_fonts=BUNDLED_PSFP, resources_pbpack=pbpack)
+        rc, frames, stderr = run_posix_runner(app_bin, system_fonts=BUNDLED_PSFP, resources_pbpack=pbpack)
         self.assertEqual(rc, 0, f"runner failed:\n{stderr}")
         self.assertIn("App exited cleanly (rc=0,", stderr)
         self.assertEqual(len(frames), 1)
@@ -521,7 +451,7 @@ int main(void) {
                 expected = (0, 255, 0) if (r == 2 or c == 2) else (0, 0, 0)
                 self.assertEqual(px(40 + c, 11 + r), expected)
 
-        self.assertGreater(_count_color(_display_region(f, 10, 40, 80, 40), (255, 255, 255)), 40)
+        self.assertGreater(count_color(display_region(f, 10, 40, 80, 40), (255, 255, 255)), 40)
 
     def test_missing_invalid_or_corrupt_system_fonts_flag_behavior(self) -> None:
         """Missing --system-fonts degrades to Dogica; nonexistent path exits 2; corrupt pack logs error and degrades."""
@@ -588,7 +518,7 @@ int main(void) {
         app_bin = build_pebble_app_bin(c_src, app_name="DogicaFallback")
 
         # 1) Omitting --system-fonts cleanly uses Dogica (10/20/30 heights, zero errors).
-        rc_none, frames_none, stderr_none = _run_posix_runner(app_bin, system_fonts=None)
+        rc_none, frames_none, stderr_none = run_posix_runner(app_bin, system_fonts=None)
         self.assertEqual(rc_none, 0, stderr_none)
         self.assertIn("App exited cleanly (rc=0,", stderr_none)
         self.assertEqual(len(frames_none), 1)
@@ -597,14 +527,14 @@ int main(void) {
         # 2) Explicit nonexistent --system-fonts path fails cleanly with rc=2.
         with tempfile.TemporaryDirectory() as tmp:
             missing = pathlib.Path(tmp) / "missing.psfp"
-            rc_missing, _, stderr_missing = _run_posix_runner(app_bin, system_fonts=missing)
+            rc_missing, _, stderr_missing = run_posix_runner(app_bin, system_fonts=missing)
             self.assertEqual(rc_missing, 2)
             self.assertIn("failed to read system font pack", stderr_missing)
 
             # 3) Corrupt PSFP payload logs an error and degrades gracefully to Dogica.
             corrupt = pathlib.Path(tmp) / "corrupt.psfp"
             corrupt.write_bytes(b"NOPE" + b"\x00" * 32)
-            rc_corrupt, frames_corrupt, stderr_corrupt = _run_posix_runner(app_bin, system_fonts=corrupt)
+            rc_corrupt, frames_corrupt, stderr_corrupt = run_posix_runner(app_bin, system_fonts=corrupt)
             self.assertEqual(rc_corrupt, 0, stderr_corrupt)
             self.assertIn("App exited cleanly (rc=0,", stderr_corrupt)
             self.assertIn("pebble_font:", stderr_corrupt)

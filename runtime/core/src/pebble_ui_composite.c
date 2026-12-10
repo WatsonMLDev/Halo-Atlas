@@ -24,8 +24,11 @@ typedef struct pebble_status_bar_data {
 
 typedef struct pebble_layer pebble_status_bar_layer_t;
 
-static bool font_is_pfo(pebble_gfont_t font) {
-    return (uintptr_t)font > (uintptr_t)PEBBLE_FONT_SCALE_3X;
+static int16_t center_text_y(int16_t box_h, pebble_gfont_t font) {
+    int16_t cap_top = 0;
+    int16_t cap_h = 0;
+    pebble_font_cap_metrics(font, &cap_top, &cap_h);
+    return (int16_t)((box_h - cap_h) / 2 - cap_top);
 }
 
 static void status_bar_update_proc(pebble_layer_t *layer, pebble_gcontext_t *ctx) {
@@ -62,9 +65,7 @@ static void status_bar_update_proc(pebble_layer_t *layer, pebble_gcontext_t *ctx
         (sb->separator_mode == PEBBLE_STATUS_BAR_SEP_DOTTED && bounds.size.h > 1)
             ? (int16_t)(bounds.size.h - 1)
             : bounds.size.h;
-    int16_t text_y = font_is_pfo(font)
-                         ? (int16_t)((bounds.size.h - 18) / 2)
-                         : ((bounds.size.h > 8) ? (int16_t)((bounds.size.h - 8) / 2) : 0);
+    int16_t text_y = center_text_y(bounds.size.h, font);
     pebble_grect_t text_box = {
         .origin = {.x = 0, .y = text_y},
         .size = {.w = bounds.size.w, .h = (int16_t)(avail_h - text_y)},
@@ -1432,32 +1433,23 @@ static void menu_cell_basic_draw_internal(
             big_title ? "RESOURCE_ID_GOTHIC_24_BOLD" : "RESOURCE_ID_GOTHIC_14_BOLD");
         pebble_gfont_t sfont = pebble_font_get_system(
             big_title ? "RESOURCE_ID_GOTHIC_18" : "RESOURCE_ID_GOTHIC_14");
-        int16_t ty;
-        int16_t th;
-        int16_t sy;
-        int16_t sh;
-        if (font_is_pfo(tfont)) {
-            if (big_title) {
-                ty = -5;
-                th = 28;
-                sy = (h >= 44) ? 17 : 16;
-                sh = (int16_t)(h - sy);
-                if (sh > 22) sh = 22;
-                if (sh < 14) sh = 14;
-            } else {
-                ty = -2;
-                th = 16;
-                sy = (int16_t)(h / 2 - 2);
-                sh = (int16_t)(h - sy);
-                if (sh < 14) sh = 14;
-            }
-        } else {
-            ty = big_title ? 6 : 3;
-            th = big_title ? 18 : 10;
-            sy = big_title ? (int16_t)(ty + 20) : (int16_t)(h / 2 + 1);
-            sh = (int16_t)(h - sy);
-            if (sh < 8) sh = 8;
+        int16_t t_top = 0;
+        int16_t t_cap = 0;
+        int16_t s_top = 0;
+        int16_t s_cap = 0;
+        pebble_font_cap_metrics(tfont, &t_top, &t_cap);
+        pebble_font_cap_metrics(sfont, &s_top, &s_cap);
+        int16_t rem = (int16_t)(h - t_cap - s_cap);
+        int16_t pad = (rem > 0) ? (int16_t)(rem / 3) : 0;
+        int16_t ty = (int16_t)(pad - t_top);
+        int16_t sub_ink_y = (int16_t)(pad + t_cap + pad);
+        int16_t sy = (int16_t)(sub_ink_y - s_top);
+        int16_t th = (int16_t)(sub_ink_y - ty);
+        int16_t max_th = (int16_t)((int16_t)pebble_font_line_height(tfont) + t_top / 2);
+        if (th > max_th) {
+            th = max_th;
         }
+        int16_t sh = (int16_t)(h - sy);
         pebble_font_draw_text(
             ctx,
             title,
@@ -1476,13 +1468,7 @@ static void menu_cell_basic_draw_internal(
         bool big_title = (h >= 24);
         pebble_gfont_t tfont = pebble_font_get_system(
             big_title ? "RESOURCE_ID_GOTHIC_24_BOLD" : "RESOURCE_ID_GOTHIC_14_BOLD");
-        int16_t ty;
-        if (font_is_pfo(tfont)) {
-            ty = big_title ? (int16_t)((h - 34) / 2) : (int16_t)((h - 19) / 2);
-        } else {
-            int16_t fh = big_title ? 16 : 8;
-            ty = (h > fh) ? (int16_t)((h - fh) / 2) : 0;
-        }
+        int16_t ty = center_text_y(h, tfont);
         pebble_font_draw_text(
             ctx,
             title,
@@ -1492,9 +1478,7 @@ static void menu_cell_basic_draw_internal(
             PEBBLE_TEXT_ALIGN_LEFT);
     } else if (subtitle != NULL) {
         pebble_gfont_t sfont = pebble_font_get_system("RESOURCE_ID_GOTHIC_18");
-        int16_t sy = font_is_pfo(sfont)
-                         ? (int16_t)((h - 25) / 2)
-                         : ((h > 8) ? (int16_t)((h - 8) / 2) : 0);
+        int16_t sy = center_text_y(h, sfont);
         pebble_font_draw_text(
             ctx,
             subtitle,
@@ -1519,9 +1503,7 @@ static void menu_cell_basic_header_draw_internal(
         return;
     }
     pebble_gfont_t hfont = pebble_font_get_system("RESOURCE_ID_GOTHIC_14_BOLD");
-    int16_t ty = font_is_pfo(hfont)
-                     ? (int16_t)((h - 19) / 2)
-                     : ((h > 8) ? (int16_t)((h - 8) / 2) : 0);
+    int16_t ty = center_text_y(h, hfont);
     pebble_font_draw_text(
         ctx,
         title,

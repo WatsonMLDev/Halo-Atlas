@@ -29,8 +29,7 @@ Compiled Font Families (30 public Pebble SDK 3/4 System Font keys):
   License: Apache License, Version 2.0
 - Roboto (ROBOTO_CONDENSED_21, ROBOTO_BOLD_SUBSET_49)
   Source: coredevices/PebbleOS `Roboto-Condensed.ttf` and `Roboto-Bold.ttf`
-  License: SIL Open Font License, Version 1.1 (per upstream `LICENSE.Roboto.txt`;
-           originally published by Google under Apache License, Version 2.0)
+  License: SIL Open Font License, Version 1.1 (per upstream `LICENSE.Roboto.txt`)
 
 -------------------------------------------------------------------------------
 1. Apache License, Version 2.0 (coredevices/PebbleOS & Droid Serif)

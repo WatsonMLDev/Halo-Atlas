@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import os
 import pathlib
-import shutil
 import struct
-import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -15,78 +13,36 @@ import numpy as np
 from PIL import Image
 
 from tests.pbw_builder import build_pebble_app_bin
-from tests.watchapp_harness import pack_pbw
+from tests.watchapp_harness import (
+    BUNDLED_PSFP,
+    REPO_ROOT,
+    RUNNER_BIN,
+    count_color,
+    display_region,
+    pack_pbw,
+    run_posix_runner,
+)
 
-REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-RUNNER_BIN = REPO_ROOT / "build" / "pebble-runner"
-BUNDLED_PSFP = REPO_ROOT / "python" / "halo_atlas" / "assets" / "pebble_system_fonts.psfp"
-FRAME_MAGIC = b"HALO"
-FRAME_RGB888_BYTES = 256 * 256 * 3
-
-
-def _find_qemu_arm() -> str:
-    qemu = shutil.which("qemu-arm-static") or shutil.which("qemu-arm")
-    if not qemu:
-        raise RuntimeError("qemu-arm-static (or qemu-arm) not found on PATH")
-    return qemu
+DEFAULT_DESKTOP_EPOCH = 1735655400
 
 
-def _parse_streamed_frames(stdout: bytes) -> list[np.ndarray]:
-    frames: list[np.ndarray] = []
-    pos = 0
-    while pos < len(stdout):
-        if pos + 8 > len(stdout) or stdout[pos : pos + 4] != FRAME_MAGIC:
-            raise AssertionError(f"desynchronized frame stream at offset {pos}: {stdout[pos : pos + 8]!r}")
-        (payload_len,) = struct.unpack_from("<I", stdout, pos + 4)
-        if payload_len != FRAME_RGB888_BYTES or pos + 8 + payload_len > len(stdout):
-            raise AssertionError(f"truncated or invalid frame payload size {payload_len} at {pos}")
-        rgb = stdout[pos + 8 : pos + 8 + payload_len]
-        frames.append(np.frombuffer(rgb, dtype=np.uint8).reshape(256, 256, 3).copy())
-        pos += 8 + payload_len
-    return frames
-
-
-def _run_posix_runner(
+def _run_basalt(
     app_bin: bytes,
     *,
     system_fonts: pathlib.Path | None = None,
-    platform: str = "basalt",
     max_frames: int = 1,
-    time_epoch: int | None = 1735655400,
 ) -> tuple[int, list[np.ndarray], str]:
-    qemu = _find_qemu_arm()
-    with tempfile.TemporaryDirectory() as tmp:
-        bin_path = pathlib.Path(tmp) / "pebble-app.bin"
-        bin_path.write_bytes(app_bin)
-        cmd = [
-            qemu,
-            str(RUNNER_BIN),
-            "--stream-frames",
-            "--platform",
-            platform,
-            "--max-frames",
-            str(max_frames),
-        ]
-        if time_epoch is not None:
-            cmd.extend(["--time-epoch", str(time_epoch)])
-        if system_fonts is not None:
-            cmd.extend(["--system-fonts", str(system_fonts)])
-        cmd.append(str(bin_path))
-        proc = subprocess.run(cmd, capture_output=True, timeout=30)
-        stderr = proc.stderr.decode("utf-8", errors="replace")
-        frames = _parse_streamed_frames(proc.stdout) if proc.returncode == 0 else []
-        return proc.returncode, frames, stderr
+    return run_posix_runner(
+        app_bin,
+        system_fonts=system_fonts,
+        platform="basalt",
+        max_frames=max_frames,
+        time_epoch=DEFAULT_DESKTOP_EPOCH,
+    )
 
 
-def _display_region(
-    frame: np.ndarray, x: int, y: int, w: int, h: int, *, platform: str = "basalt"
-) -> np.ndarray:
-    ox, oy = (56, 44) if platform in ("basalt", "aplite") else (38, 38)
-    return frame[oy + y : oy + y + h, ox + x : ox + x + w]
-
-
-def _count_color(region: np.ndarray, rgb: tuple[int, int, int]) -> int:
-    return int(np.count_nonzero(np.all(region == list(rgb), axis=2)))
+def _basalt_region(frame: np.ndarray, x: int, y: int, w: int, h: int) -> np.ndarray:
+    return display_region(frame, x, y, w, h, platform="basalt")
 
 
 class BuiltInWidgetSystemFontDefaultsTests(unittest.TestCase):
@@ -169,20 +125,20 @@ int main(void) {
 """
         app_bin = build_pebble_app_bin(c_src, app_name="TextLayerDefaultFont")
 
-        rc_pack, frames_pack, err_pack = _run_posix_runner(app_bin, system_fonts=BUNDLED_PSFP)
+        rc_pack, frames_pack, err_pack = _run_basalt(app_bin, system_fonts=BUNDLED_PSFP)
         self.assertEqual(rc_pack, 0, f"failed with pack:\n{err_pack}")
         f_pack = frames_pack[0]
 
-        rc_dogica, frames_dogica, err_dogica = _run_posix_runner(app_bin, system_fonts=None)
+        rc_dogica, frames_dogica, err_dogica = _run_basalt(app_bin, system_fonts=None)
         self.assertEqual(rc_dogica, 0, f"failed without pack:\n{err_dogica}")
         f_dogica = frames_dogica[0]
 
-        def_pack = _display_region(f_pack, 4, 10, 136, 24)
-        exp_pack = _display_region(f_pack, 4, 50, 136, 24)
-        def_dogica = _display_region(f_dogica, 4, 10, 136, 24)
-        exp_dogica = _display_region(f_dogica, 4, 50, 136, 24)
+        def_pack = _basalt_region(f_pack, 4, 10, 136, 24)
+        exp_pack = _basalt_region(f_pack, 4, 50, 136, 24)
+        def_dogica = _basalt_region(f_dogica, 4, 10, 136, 24)
+        exp_dogica = _basalt_region(f_dogica, 4, 50, 136, 24)
 
-        self.assertGreater(_count_color(def_pack, (255, 255, 255)), 40)
+        self.assertGreater(count_color(def_pack, (255, 255, 255)), 40)
         self.assertTrue(
             np.array_equal(def_pack, exp_pack),
             "Default TextLayer must render identically to explicit RESOURCE_ID_GOTHIC_14_BOLD",
@@ -280,34 +236,34 @@ int main(void) {
 """
         app_bin = build_pebble_app_bin(c_src, app_name="WidgetGothicDefaults")
 
-        rc_pack, frames_pack, err_pack = _run_posix_runner(app_bin, system_fonts=BUNDLED_PSFP)
+        rc_pack, frames_pack, err_pack = _run_basalt(app_bin, system_fonts=BUNDLED_PSFP)
         self.assertEqual(rc_pack, 0, err_pack)
         f_pack = frames_pack[0]
 
-        rc_dogica, frames_dogica, err_dogica = _run_posix_runner(app_bin, system_fonts=None)
+        rc_dogica, frames_dogica, err_dogica = _run_basalt(app_bin, system_fonts=None)
         self.assertEqual(rc_dogica, 0, err_dogica)
         f_dogica = frames_dogica[0]
 
         # 1. StatusBarLayer (y=0..15): clock text renders in GOTHIC_14, distinct from Dogica, y=15 separator clean
-        sb_pack = _display_region(f_pack, 44, 0, 56, 15)
-        sb_dogica = _display_region(f_dogica, 44, 0, 56, 15)
-        self.assertGreater(_count_color(sb_pack, (255, 255, 255)), 25)
-        self.assertGreater(_count_color(sb_dogica, (255, 255, 255)), 25)
+        sb_pack = _basalt_region(f_pack, 44, 0, 56, 15)
+        sb_dogica = _basalt_region(f_dogica, 44, 0, 56, 15)
+        self.assertGreater(count_color(sb_pack, (255, 255, 255)), 25)
+        self.assertGreater(count_color(sb_dogica, (255, 255, 255)), 25)
         self.assertGreater(
             int(np.count_nonzero(np.any(sb_pack != sb_dogica, axis=2))),
             20,
             "StatusBarLayer clock text must render with GOTHIC_14 instead of 1x Dogica when pack is mounted",
         )
         # Dotted separator row y=15 must stay intact (odd pixels red, even pixels white) across full width
-        sep_pack = _display_region(f_pack, 0, 15, 144, 1)[0]
+        sep_pack = _basalt_region(f_pack, 0, 15, 144, 1)[0]
         for x in range(0, 144, 2):
             self.assertEqual(tuple(int(c) for c in sep_pack[x]), (255, 255, 255), f"sep even x={x}")
             self.assertEqual(tuple(int(c) for c in sep_pack[x + 1]), (255, 0, 0), f"sep odd x={x + 1}")
 
         # 2. Section header (y=16..31): GOTHIC_14_BOLD, distinct from Dogica
-        hdr_pack = _display_region(f_pack, 0, 16, 100, 16)
-        hdr_dogica = _display_region(f_dogica, 0, 16, 100, 16)
-        self.assertGreater(_count_color(hdr_pack, (0, 0, 0)), 25)
+        hdr_pack = _basalt_region(f_pack, 0, 16, 100, 16)
+        hdr_dogica = _basalt_region(f_dogica, 0, 16, 100, 16)
+        self.assertGreater(count_color(hdr_pack, (0, 0, 0)), 25)
         self.assertGreater(
             int(np.count_nonzero(np.any(hdr_pack != hdr_dogica, axis=2))),
             20,
@@ -315,12 +271,12 @@ int main(void) {
         )
 
         # 3. Row 0 selected (y=32..75, black bg + white fg): title (GOTHIC_24_BOLD) in top half & subtitle (GOTHIC_18) in bottom half
-        r0_title_pack = _display_region(f_pack, 4, 32, 136, 22)
-        r0_sub_pack = _display_region(f_pack, 4, 54, 136, 22)
-        r0_title_dogica = _display_region(f_dogica, 4, 32, 136, 22)
-        r0_sub_dogica = _display_region(f_dogica, 4, 54, 136, 22)
-        self.assertGreater(_count_color(r0_title_pack, (255, 255, 255)), 80)
-        self.assertGreater(_count_color(r0_sub_pack, (255, 255, 255)), 50)
+        r0_title_pack = _basalt_region(f_pack, 4, 32, 136, 22)
+        r0_sub_pack = _basalt_region(f_pack, 4, 54, 136, 22)
+        r0_title_dogica = _basalt_region(f_dogica, 4, 32, 136, 22)
+        r0_sub_dogica = _basalt_region(f_dogica, 4, 54, 136, 22)
+        self.assertGreater(count_color(r0_title_pack, (255, 255, 255)), 80)
+        self.assertGreater(count_color(r0_sub_pack, (255, 255, 255)), 50)
         self.assertGreater(
             int(np.count_nonzero(np.any(r0_title_pack != r0_title_dogica, axis=2))),
             50,
@@ -333,9 +289,9 @@ int main(void) {
         )
 
         # 4. Row 1 unselected title-only (y=76..119, white bg + black fg): GOTHIC_24_BOLD centered
-        r1_pack = _display_region(f_pack, 4, 76, 136, 44)
-        r1_dogica = _display_region(f_dogica, 4, 76, 136, 44)
-        self.assertGreater(_count_color(r1_pack, (0, 0, 0)), 80)
+        r1_pack = _basalt_region(f_pack, 4, 76, 136, 44)
+        r1_dogica = _basalt_region(f_dogica, 4, 76, 136, 44)
+        self.assertGreater(count_color(r1_pack, (0, 0, 0)), 80)
         self.assertGreater(
             int(np.count_nonzero(np.any(r1_pack != r1_dogica, axis=2))),
             50,
@@ -448,23 +404,23 @@ int main(void) {
 }
 """
         app_bin = build_pebble_app_bin(c_src, app_name="MenuLayer40pxFit")
-        rc_pack, frames_pack, err_pack = _run_posix_runner(app_bin, system_fonts=BUNDLED_PSFP)
+        rc_pack, frames_pack, err_pack = _run_basalt(app_bin, system_fonts=BUNDLED_PSFP)
         self.assertEqual(rc_pack, 0, err_pack)
-        rc_dog, frames_dog, err_dog = _run_posix_runner(app_bin, system_fonts=None)
+        rc_dog, frames_dog, err_dog = _run_basalt(app_bin, system_fonts=None)
         self.assertEqual(rc_dog, 0, err_dog)
         f_pack, f_dog = frames_pack[0], frames_dog[0]
 
         # Header y=0..15 (black text on white bg): clean top/bottom 1px margin (rows y=0 and y=15 stay white)
         for label, frame in [("PSFP", f_pack), ("Dogica", f_dog)]:
-            hdr = _display_region(frame, 4, 0, 136, 16)
-            self.assertGreater(_count_color(hdr, (0, 0, 0)), 30, f"{label} header empty")
-            self.assertEqual(_count_color(hdr[0:1, :], (0, 0, 0)), 0, f"{label} header clipped at top y=0")
-            self.assertEqual(_count_color(hdr[15:16, :], (0, 0, 0)), 0, f"{label} header clipped at bottom y=15")
+            hdr = _basalt_region(frame, 4, 0, 136, 16)
+            self.assertGreater(count_color(hdr, (0, 0, 0)), 30, f"{label} header empty")
+            self.assertEqual(count_color(hdr[0:1, :], (0, 0, 0)), 0, f"{label} header clipped at top y=0")
+            self.assertEqual(count_color(hdr[15:16, :], (0, 0, 0)), 0, f"{label} header clipped at bottom y=15")
 
         # Row 0 (selected, y=16..55, 40px tall, white text on black bg):
         # Verify top margin (row y=0), clean gap separating title & subtitle (at least 1 blank row), bottom margin (y=39)
         for label, frame in [("PSFP", f_pack), ("Dogica", f_dog)]:
-            row0 = _display_region(frame, 4, 16, 136, 40)
+            row0 = _basalt_region(frame, 4, 16, 136, 40)
             row_ink = [int(np.count_nonzero(np.all(row0[y : y + 1, :] == [255, 255, 255], axis=2))) for y in range(40)]
             self.assertEqual(row_ink[0], 0, f"{label} row0 title clipped at top")
             self.assertEqual(row_ink[39], 0, f"{label} row0 subtitle clipped at bottom")
@@ -477,10 +433,10 @@ int main(void) {
 
         # Row 1 (title-only, y=56..95) & Row 2 (subtitle-only, y=96..135) must visibly differ between PSFP & Dogica
         for label, y0 in [("Row1 title-only", 56), ("Row2 subtitle-only", 96)]:
-            reg_p = _display_region(f_pack, 4, y0, 136, 40)
-            reg_d = _display_region(f_dog, 4, y0, 136, 40)
-            self.assertGreater(_count_color(reg_p, (0, 0, 0)), 40, f"{label} PSFP empty")
-            self.assertGreater(_count_color(reg_d, (0, 0, 0)), 40, f"{label} Dogica empty")
+            reg_p = _basalt_region(f_pack, 4, y0, 136, 40)
+            reg_d = _basalt_region(f_dog, 4, y0, 136, 40)
+            self.assertGreater(count_color(reg_p, (0, 0, 0)), 40, f"{label} PSFP empty")
+            self.assertGreater(count_color(reg_d, (0, 0, 0)), 40, f"{label} Dogica empty")
             self.assertGreater(
                 int(np.count_nonzero(np.any(reg_p != reg_d, axis=2))),
                 30,
@@ -678,15 +634,15 @@ class RunnerSystemFontsPrecedenceTests(unittest.TestCase):
                 env_override={"HALO_ATLAS_SYSTEM_FONTS": str(BUNDLED_PSFP)},
             )
             # 5. Reference direct POSIX runner with bundled PSFP
-            rc_ref, ref_frames, _ = _run_posix_runner(app_bin, system_fonts=BUNDLED_PSFP, platform="basalt")
+            rc_ref, ref_frames, _ = run_posix_runner(app_bin, system_fonts=BUNDLED_PSFP, platform="basalt")
             self.assertEqual(rc_ref, 0)
             f_bundled_ref = ref_frames[0]
 
-            reg_def = _display_region(f_default, 10, 20, 120, 30)
-            reg_ref = _display_region(f_bundled_ref, 10, 20, 120, 30)
-            reg_dog = _display_region(f_dogica, 10, 20, 120, 30)
-            reg_env = _display_region(f_env, 10, 20, 120, 30)
-            reg_exp = _display_region(f_explicit, 10, 20, 120, 30)
+            reg_def = _basalt_region(f_default, 10, 20, 120, 30)
+            reg_ref = _basalt_region(f_bundled_ref, 10, 20, 120, 30)
+            reg_dog = _basalt_region(f_dogica, 10, 20, 120, 30)
+            reg_env = _basalt_region(f_env, 10, 20, 120, 30)
+            reg_exp = _basalt_region(f_explicit, 10, 20, 120, 30)
 
             self.assertTrue(
                 np.array_equal(reg_def, reg_ref),
@@ -698,8 +654,8 @@ class RunnerSystemFontsPrecedenceTests(unittest.TestCase):
                 "no_system_fonts=True must disable System Font Pack and render Dogica fallback",
             )
             # Custom solid-block 'A' is 12x12 = 144 px; "AAA" = 432 exact white pixels!
-            self.assertEqual(_count_color(reg_env, (255, 255, 255)), 432)
-            self.assertEqual(_count_color(reg_exp, (255, 255, 255)), 432)
+            self.assertEqual(count_color(reg_env, (255, 255, 255)), 432)
+            self.assertEqual(count_color(reg_exp, (255, 255, 255)), 432)
             self.assertTrue(np.array_equal(reg_env, reg_exp))
             self.assertFalse(np.array_equal(reg_def, reg_exp))
 
@@ -741,20 +697,20 @@ class EmulatorAndCliSystemFontsTests(unittest.TestCase):
                         )
                         f_dogica = np.array(emu.get_framebuffer().convert("RGB"))
 
-            rc_ref, ref_frames, _ = _run_posix_runner(app_bin, system_fonts=BUNDLED_PSFP, platform="basalt")
+            rc_ref, ref_frames, _ = run_posix_runner(app_bin, system_fonts=BUNDLED_PSFP, platform="basalt")
             self.assertEqual(rc_ref, 0)
             f_ref = ref_frames[0]
 
-            reg_def = _display_region(f_default, 10, 20, 120, 30)
-            reg_ref = _display_region(f_ref, 10, 20, 120, 30)
-            reg_custom = _display_region(f_custom, 10, 20, 120, 30)
-            reg_dogica = _display_region(f_dogica, 10, 20, 120, 30)
+            reg_def = _basalt_region(f_default, 10, 20, 120, 30)
+            reg_ref = _basalt_region(f_ref, 10, 20, 120, 30)
+            reg_custom = _basalt_region(f_custom, 10, 20, 120, 30)
+            reg_dogica = _basalt_region(f_dogica, 10, 20, 120, 30)
 
             self.assertTrue(
                 np.array_equal(reg_def, reg_ref),
                 "AtlasHaloEmulator must auto-load bundled System Font Pack by default",
             )
-            self.assertEqual(_count_color(reg_custom, (255, 255, 255)), 432)
+            self.assertEqual(count_color(reg_custom, (255, 255, 255)), 432)
             self.assertGreater(
                 int(np.count_nonzero(np.any(reg_def != reg_dogica, axis=2))),
                 20,
@@ -808,14 +764,14 @@ class EmulatorAndCliSystemFontsTests(unittest.TestCase):
                 env_override={"HALO_ATLAS_SYSTEM_FONTS": str(custom_psfp)},
             )
 
-            reg_def = _display_region(f_default, 10, 20, 120, 30)
-            reg_custom = _display_region(f_custom, 10, 20, 120, 30)
-            reg_env = _display_region(f_env, 10, 20, 120, 30)
-            reg_dogica = _display_region(f_dogica, 10, 20, 120, 30)
+            reg_def = _basalt_region(f_default, 10, 20, 120, 30)
+            reg_custom = _basalt_region(f_custom, 10, 20, 120, 30)
+            reg_env = _basalt_region(f_env, 10, 20, 120, 30)
+            reg_dogica = _basalt_region(f_dogica, 10, 20, 120, 30)
 
             # GIF quantization preserves exact pure white (255,255,255) on pure black (0,0,0)
-            self.assertEqual(_count_color(reg_custom, (255, 255, 255)), 432)
-            self.assertEqual(_count_color(reg_env, (255, 255, 255)), 432)
+            self.assertEqual(count_color(reg_custom, (255, 255, 255)), 432)
+            self.assertEqual(count_color(reg_env, (255, 255, 255)), 432)
             self.assertGreater(
                 int(np.count_nonzero(np.any(reg_def != reg_dogica, axis=2))),
                 20,
