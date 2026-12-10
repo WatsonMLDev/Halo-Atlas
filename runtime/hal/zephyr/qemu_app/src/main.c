@@ -12,6 +12,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/printk.h>
 
@@ -159,6 +160,20 @@ int main(void)
 	pebble_hal_t hal;
 	pebble_zephyr_hal_init(&hal, &zctx, &cfg);
 
+	/* Verify read_system_font is wired: silent 0-byte fallback when absent, slice read for in-memory buf. */
+	static const uint8_t k_sysfont_probe[4] = {'P', 'S', 'F', 'P'};
+	uint8_t sf_out[4] = {0};
+	bool sysfont_ok = (hal.read_system_font != NULL) &&
+			  (hal.read_system_font(hal.ctx, 0u, sf_out, sizeof(sf_out)) == 0u);
+	zctx.cfg.system_font_buf = k_sysfont_probe;
+	zctx.cfg.system_font_len = sizeof(k_sysfont_probe);
+	sysfont_ok = sysfont_ok &&
+		     (hal.read_system_font(hal.ctx, 2u, sf_out, sizeof(sf_out)) == 2u) &&
+		     (memcmp(sf_out, "FP", 2u) == 0) &&
+		     (hal.read_system_font(hal.ctx, 4u, sf_out, sizeof(sf_out)) == 0u);
+	zctx.cfg.system_font_buf = NULL;
+	zctx.cfg.system_font_len = 0u;
+
 	/* 1. Primary gate: execute unmodified test-app.pbw directly from Cortex-M55 ITCM. */
 	pebble_run_opts_t opts = {
 		.trace_syscalls = false,
@@ -261,7 +276,8 @@ int main(void)
 		       (itcm_mpu.exec_addr >= 0x10000000u &&
 			itcm_mpu.exec_addr < 0x10080000u);
 
-	bool ok = (status == PEBBLE_OK) &&
+	bool ok = sysfont_ok &&
+		  (status == PEBBLE_OK) &&
 		  (result.app_return_code == 0) &&
 		  (result.frames_flushed == 2u) &&
 		  (itcm_stats.first_non_black > 500u) &&
