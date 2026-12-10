@@ -136,9 +136,11 @@ uint8_t pebble_gfx_get_compositing_mode(const pebble_gcontext_t *ctx);
 void pebble_gfx_set_compositing_mode_internal(pebble_gcontext_t *ctx, uint8_t mode);
 uint8_t pebble_gcolor2_to_8(int32_t c2);
 
-/* Font (.pfo custom fonts + Dogica fallback) subsystem */
-void pebble_font_reset(void);
+/* Font (.pfo custom fonts + PSFP System Font Pack + Dogica fallback) subsystem */
+void pebble_font_reset(const pebble_hal_t *hal);
+void pebble_font_deinit(void);
 void pebble_font_register_syscalls(void **table);
+pebble_gfont_t pebble_font_get_system(const char *font_key);
 void pebble_font_draw_text(
     pebble_gcontext_t *ctx,
     const char *text,

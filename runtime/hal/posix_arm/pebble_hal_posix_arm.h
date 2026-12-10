@@ -13,6 +13,8 @@ typedef struct {
     bool skip_next_idle_sleep;
     const uint8_t *res_data;
     size_t res_len;
+    const uint8_t *sysfont_data;
+    size_t sysfont_len;
     const char *persist_path;
     int32_t proto_fd;
     bool proto_closed;
