@@ -65,6 +65,10 @@ def _build_lua_launcher(pbw_path: Path, options: RunnerOptions) -> str:
         opts.append("configure = true")
     if options.no_browser:
         opts.append("no_browser = true")
+    if options.system_fonts is not None:
+        opts.append(f"system_fonts = '{_lua_escape(str(Path(options.system_fonts).resolve()))}'")
+    if options.no_system_fonts:
+        opts.append("no_system_fonts = true")
     opts_lua = "{ " + ", ".join(opts) + " }"
     return f"frame.display.power_save(false)\nframe.pebble.run('{escaped}', {opts_lua})\n"
 
@@ -168,6 +172,17 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Open Watchapp configuration (showConfiguration) in browser after ready",
     )
+    parser.add_argument(
+        "--system-fonts",
+        type=Path,
+        default=None,
+        help="Path to a custom System Font Pack (.psfp) override (default: HALO_ATLAS_SYSTEM_FONTS or bundled pack)",
+    )
+    parser.add_argument(
+        "--no-system-fonts",
+        action="store_true",
+        help="Disable System Font Pack loading and fall back to bundled Dogica font",
+    )
     args = parser.parse_args(argv)
 
     options = RunnerOptions(
@@ -183,6 +198,8 @@ def main(argv: list[str] | None = None) -> int:
         config=args.config,
         configure=args.configure,
         clock_12h=args.clock_12h,
+        system_fonts=args.system_fonts,
+        no_system_fonts=args.no_system_fonts,
     )
     lua_code = _build_lua_launcher(args.pbw, options)
 

@@ -56,6 +56,8 @@ def _options_from_lua(opts: Any, *, default_persist_dir: Path | None = None) -> 
     config = _lua_opt(opts, "config", None)
     configure = bool(_lua_opt(opts, "configure", False))
     no_browser = bool(_lua_opt(opts, "no_browser", False))
+    system_fonts = _lua_opt(opts, "system_fonts", None)
+    no_system_fonts = bool(_lua_opt(opts, "no_system_fonts", False))
     return RunnerOptions(
         platform=str(platform) if platform is not None else None,
         time_epoch=int(time_epoch) if time_epoch is not None else None,
@@ -71,6 +73,8 @@ def _options_from_lua(opts: Any, *, default_persist_dir: Path | None = None) -> 
         config=str(config) if config is not None else None,
         configure=configure,
         no_browser=no_browser,
+        system_fonts=Path(str(system_fonts)) if system_fonts is not None else None,
+        no_system_fonts=no_system_fonts,
     )
 
 
