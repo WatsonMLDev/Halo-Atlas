@@ -44,6 +44,9 @@ HAL_SRCS := \
 	$(HAL_DIR)/runner_cli.c \
 	$(HAL_DIR)/freestanding_rt.c
 
+CORE_HDRS := $(wildcard $(CORE_DIR)/include/*.h)
+HAL_HDRS := $(wildcard $(HAL_DIR)/*.h)
+
 CORE_OBJS := $(patsubst $(CORE_DIR)/src/%.c,$(OBJ_DIR)/%.o,$(CORE_SRCS))
 HAL_OBJS := $(patsubst $(HAL_DIR)/%.c,$(OBJ_DIR)/%.o,$(HAL_SRCS))
 ALL_OBJS := $(OBJ_DIR)/linux_arm_start.o $(CORE_OBJS) $(OBJ_DIR)/pebble_syscall_table_gen.o $(OBJ_DIR)/canvas.o $(HAL_OBJS)
@@ -62,7 +65,7 @@ $(GEN_HDR) $(GEN_SRC): $(GEN_SCRIPT) $(LIBPEBBLE)
 $(OBJ_DIR):
 	@mkdir -p $(OBJ_DIR)
 
-$(OBJ_DIR)/%.o: $(CORE_DIR)/src/%.c $(GEN_HDR) | $(OBJ_DIR)
+$(OBJ_DIR)/%.o: $(CORE_DIR)/src/%.c $(GEN_HDR) $(CORE_HDRS) | $(OBJ_DIR)
 	$(CLANG) $(CORE_CFLAGS) -c $< -o $@
 
 $(OBJ_DIR)/pebble_syscall_table_gen.o: $(GEN_SRC) $(GEN_HDR) | $(OBJ_DIR)
@@ -71,7 +74,7 @@ $(OBJ_DIR)/pebble_syscall_table_gen.o: $(GEN_SRC) $(GEN_HDR) | $(OBJ_DIR)
 $(OBJ_DIR)/canvas.o: third_party/halo_canvas/canvas.c | $(OBJ_DIR)
 	$(CLANG) $(CANVAS_CFLAGS) -c $< -o $@
 
-$(OBJ_DIR)/%.o: $(HAL_DIR)/%.c $(GEN_HDR) | $(OBJ_DIR)
+$(OBJ_DIR)/%.o: $(HAL_DIR)/%.c $(GEN_HDR) $(CORE_HDRS) $(HAL_HDRS) | $(OBJ_DIR)
 	$(CLANG) $(HAL_CFLAGS) -c $< -o $@
 
 $(OBJ_DIR)/linux_arm_start.o: $(HAL_DIR)/linux_arm_start.S | $(OBJ_DIR)

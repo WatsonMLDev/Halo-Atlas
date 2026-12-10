@@ -330,7 +330,7 @@ pebble_status_t pebble_runtime_run(
 
     pebble_res_reset(hal);
     pebble_persist_reset(hal);
-    pebble_font_reset();
+    pebble_font_reset(hal);
     pebble_timer_reset();
     pebble_app_message_reset();
     pebble_ui_reset();
@@ -370,6 +370,7 @@ pebble_status_t pebble_runtime_run(
     pebble_services_reset();
     pebble_anim_deinit();
     pebble_app_message_deinit();
+    pebble_font_deinit();
     pebble_persist_deinit();
     pebble_res_deinit();
     pebble_gfx_deinit();

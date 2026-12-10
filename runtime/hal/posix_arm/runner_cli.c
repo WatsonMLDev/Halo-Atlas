@@ -72,12 +72,15 @@ int32_t runner_main(int32_t argc, char **argv) {
         .skip_next_idle_sleep = false,
         .res_data = NULL,
         .res_len = 0u,
+        .sysfont_data = NULL,
+        .sysfont_len = 0u,
         .persist_path = NULL,
         .proto_fd = -1,
         .proto_closed = false,
     };
     const char *app_path = NULL;
     const char *res_path = NULL;
+    const char *sysfont_path = NULL;
 
     for (int32_t i = 1; i < argc; ++i) {
         if (cstr_eq(argv[i], "--trace")) {
@@ -115,6 +118,8 @@ int32_t runner_main(int32_t argc, char **argv) {
             opts.sim_start_epoch = (int64_t)ep;
         } else if (cstr_eq(argv[i], "--resources") && i + 1 < argc) {
             res_path = argv[++i];
+        } else if (cstr_eq(argv[i], "--system-fonts") && i + 1 < argc) {
+            sysfont_path = argv[++i];
         } else if (cstr_eq(argv[i], "--persist") && i + 1 < argc) {
             hal_ctx.persist_path = argv[++i];
         } else if (cstr_eq(argv[i], "--proto-fd") && i + 1 < argc) {
@@ -145,7 +150,7 @@ int32_t runner_main(int32_t argc, char **argv) {
         posix_arm_write_str(
             2u,
             "usage: pebble-runner [--trace] [--clock-12h] [--stream-frames] [--platform gabbro|chalk|basalt|aplite] "
-            "[--resources <pbpack>] [--persist <kvfile>] [--proto-fd <fd>] [--max-frames N] "
+            "[--resources <pbpack>] [--system-fonts <psfp>] [--persist <kvfile>] [--proto-fd <fd>] [--max-frames N] "
             "[--time-epoch SEC] [--tick-step SEC] [--max-ram BYTES] <pebble-app.bin>\n");
         return 2;
     }
@@ -180,12 +185,29 @@ int32_t runner_main(int32_t argc, char **argv) {
         hal_ctx.res_len = res_len;
     }
 
+    uint8_t *sysfont_buf = NULL;
+    size_t sysfont_len = 0u;
+    if (sysfont_path != NULL) {
+        sysfont_buf = posix_arm_read_file(sysfont_path, &sysfont_len);
+        if (sysfont_buf == NULL) {
+            posix_arm_free_file(res_buf);
+            posix_arm_free_file(bin);
+            posix_arm_write_str(2u, "error: failed to read system font pack: ");
+            posix_arm_write_str(2u, sysfont_path);
+            posix_arm_write_str(2u, "\n");
+            return 2;
+        }
+        hal_ctx.sysfont_data = sysfont_buf;
+        hal_ctx.sysfont_len = sysfont_len;
+    }
+
     pebble_hal_t hal;
     posix_arm_hal_init(&hal, &hal_ctx);
 
     pebble_run_result_t result;
     pebble_status_t st = pebble_runtime_run(&hal, bin, bin_len, &opts, &result);
 
+    posix_arm_free_file(sysfont_buf);
     posix_arm_free_file(res_buf);
     posix_arm_free_file(bin);
 

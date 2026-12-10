@@ -531,18 +531,35 @@ static bool posix_poll_event(void *ctx, pebble_hal_event_t *out_event) {
     }
 }
 
+static size_t read_mem_slice(
+    const uint8_t *data,
+    size_t data_len,
+    uint32_t offset,
+    void *dst,
+    size_t len) {
+    if (data == NULL || dst == NULL || len == 0u || (size_t)offset >= data_len) {
+        return 0u;
+    }
+    size_t avail = data_len - (size_t)offset;
+    size_t to_copy = (len < avail) ? len : avail;
+    memcpy(dst, data + offset, to_copy);
+    return to_copy;
+}
+
 static size_t posix_read_resource(void *ctx, uint32_t offset, void *dst, size_t len) {
     posix_arm_hal_ctx_t *hctx = (posix_arm_hal_ctx_t *)ctx;
-    if (hctx == NULL || hctx->res_data == NULL || dst == NULL || len == 0u) {
+    if (hctx == NULL) {
         return 0u;
     }
-    if ((size_t)offset >= hctx->res_len) {
+    return read_mem_slice(hctx->res_data, hctx->res_len, offset, dst, len);
+}
+
+static size_t posix_read_system_font(void *ctx, uint32_t offset, void *dst, size_t len) {
+    posix_arm_hal_ctx_t *hctx = (posix_arm_hal_ctx_t *)ctx;
+    if (hctx == NULL) {
         return 0u;
     }
-    size_t avail = hctx->res_len - (size_t)offset;
-    size_t to_copy = (len < avail) ? len : avail;
-    memcpy(dst, hctx->res_data + offset, to_copy);
-    return to_copy;
+    return read_mem_slice(hctx->sysfont_data, hctx->sysfont_len, offset, dst, len);
 }
 
 static size_t posix_read_persist(void *ctx, void *dst, size_t max_len) {
@@ -623,6 +640,8 @@ void posix_arm_hal_init(pebble_hal_t *hal_out, posix_arm_hal_ctx_t *ctx) {
     hal_out->flush_canvas = posix_flush_canvas;
     hal_out->poll_event = posix_poll_event;
     hal_out->read_resource = posix_read_resource;
+    hal_out->read_system_font =
+        (ctx != NULL && ctx->sysfont_data != NULL) ? posix_read_system_font : NULL;
     hal_out->read_persist = posix_read_persist;
     hal_out->write_persist = posix_write_persist;
     hal_out->send_protocol_packet =
