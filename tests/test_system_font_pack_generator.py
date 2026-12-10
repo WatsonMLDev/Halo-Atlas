@@ -580,6 +580,7 @@ class SystemFontPackGeneratorTests(unittest.TestCase):
         self.assertIn("coredevices/PebbleOS", license_text)
         self.assertIn("7b70f00da5892d048b86a12c74584415994a15b9", license_text)
         self.assertIn("Apache", license_text)
+        self.assertIn("SIL Open Font License", license_text)
         self.assertIn("Roboto", license_text)
         self.assertIn("Droid Serif", license_text)
 
@@ -606,9 +607,6 @@ class SystemFontPackGeneratorTests(unittest.TestCase):
             "ROBOTO_CONDENSED_21",
             "DROID_SERIF_28_BOLD",
         }
-        all_five_symbols_keys = {
-            k for k in full_text_keys if k.startswith("GOTHIC_")
-        } | {"ROBOTO_CONDENSED_21", "DROID_SERIF_28_BOLD"}
         numeric_keys = {
             "BITHAM_34_MEDIUM_NUMBERS",
             "BITHAM_42_MEDIUM_NUMBERS",
@@ -652,21 +650,15 @@ class SystemFontPackGeneratorTests(unittest.TestCase):
                 self.assertEqual(pfo["max_height"], expected_heights[key], f"{key}: wrong max_height")
 
             if key in full_text_keys:
-                for ch in ("A", "a", "0", "9", ":", "\u00b0", "\u2026"):
+                for ch in ("A", "a", "0", "9", ":", "\u00b0", "\u2013", "\u2014", "\u2026", "\u2022"):
                     g = pfo["glyphs"].get(ord(ch))
                     self.assertIsNotNone(g, f"{key}: missing {ch!r}")
                     fg = sum(sum(r) for r in g["pixels"])
                     self.assertGreater(fg, 0, f"{key}: empty pixels for {ch!r}")
-                if key in all_five_symbols_keys:
-                    for ch in ("\u2013", "\u2014", "\u2022"):
-                        g = pfo["glyphs"].get(ord(ch))
-                        self.assertIsNotNone(g, f"{key}: missing symbol {ch!r}")
-                        fg = sum(sum(r) for r in g["pixels"])
-                        self.assertGreater(fg, 0, f"{key}: empty pixels for {ch!r}")
             elif key in numeric_keys:
-                for ch in ("0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ":"):
+                for ch in ("0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ":", ".", ",", "-", "+", "/", "%", "\u00b0"):
                     g = pfo["glyphs"].get(ord(ch))
-                    self.assertIsNotNone(g, f"{key}: missing digit/colon {ch!r}")
+                    self.assertIsNotNone(g, f"{key}: missing numeric/punctuation glyph {ch!r}")
                     fg = sum(sum(r) for r in g["pixels"])
                     self.assertGreater(fg, 0, f"{key}: empty pixels for {ch!r}")
                 if key == "LECO_26_BOLD_NUMBERS_AM_PM":

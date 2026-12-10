@@ -73,21 +73,6 @@ static void log_font_error(const pebble_hal_t *hal, const char *msg) {
     }
 }
 
-static __attribute__((noinline)) void font_zero_bytes(void *dst, size_t len) {
-    uint8_t *p = (uint8_t *)dst;
-    while (len-- > 0u) {
-        *p++ = 0u;
-    }
-}
-
-static __attribute__((noinline)) void font_copy_bytes(void *dst, const void *src, size_t len) {
-    uint8_t *d = (uint8_t *)dst;
-    const uint8_t *s = (const uint8_t *)src;
-    while (len-- > 0u) {
-        *d++ = *s++;
-    }
-}
-
 static __attribute__((noinline)) bool cstr_eq(const char *a, const char *b) {
     while (*a != '\0' && *a == *b) {
         ++a;
@@ -145,7 +130,7 @@ void pebble_font_reset(const pebble_hal_t *hal) {
         log_font_error(hal, "pebble_font: psfp alloc failed");
         return;
     }
-    font_zero_bytes(pack, alloc_bytes);
+    pebble_memset_bytes(pack, 0u, alloc_bytes);
     pack->alloc_bytes = alloc_bytes;
     pack->count = count;
 
@@ -166,7 +151,7 @@ void pebble_font_reset(const pebble_hal_t *hal) {
         if (foff + flen > max_end) {
             max_end = foff + flen;
         }
-        font_copy_bytes(pack->entries[i].key, raw, PEBBLE_PSFP_KEY_BYTES);
+        pebble_memcpy_bytes(pack->entries[i].key, raw, PEBBLE_PSFP_KEY_BYTES);
         pack->entries[i].pfo.res_abs_offset = foff;
         pack->entries[i].pfo.res_length = flen;
         pack->entries[i].pfo.source = (uint8_t)PEBBLE_FONT_SRC_SYS_PACK;
@@ -455,6 +440,36 @@ static int32_t font_line_height(pebble_gfont_t font) {
         return (pfo->max_height > 0u) ? (int32_t)pfo->max_height : 1;
     }
     return (int32_t)PEBBLE_DOGICA_Y_ADVANCE * (int32_t)dogica_scale_for_handle(font);
+}
+
+uint8_t pebble_font_line_height(pebble_gfont_t font) {
+    int32_t h = font_line_height(font);
+    return (h > 255) ? 255u : (uint8_t)h;
+}
+
+void pebble_font_cap_metrics(pebble_gfont_t font, int16_t *cap_top_out, int16_t *cap_height_out) {
+    int16_t top = 0;
+    int16_t height = 0;
+    const pebble_pfo_font_t *pfo = as_pfo_font(font);
+    if (pfo != NULL) {
+        int16_t line_h = (pfo->max_height > 0u) ? (int16_t)pfo->max_height : 1;
+        pfo_glyph_info_t g;
+        if (pfo_read_glyph(pfo, 'H', &g) || pfo_read_glyph(pfo, '0', &g)) {
+            top = (g.offset_top > 0) ? (int16_t)g.offset_top : 0;
+            height = (line_h > top) ? (int16_t)(line_h - top) : line_h;
+        } else {
+            height = line_h;
+        }
+    } else {
+        uint8_t scale = dogica_scale_for_handle(font);
+        height = (int16_t)(7u * (uint32_t)scale);
+    }
+    if (cap_top_out != NULL) {
+        *cap_top_out = top;
+    }
+    if (cap_height_out != NULL) {
+        *cap_height_out = height;
+    }
 }
 
 static int32_t font_glyph_advance(pebble_gfont_t font, uint32_t cp) {
@@ -789,13 +804,13 @@ static pebble_sysfont_entry_t *find_sysfont_alias(const char *s) {
         char buf[40];
         if (cstr_ends_with(s, slen, "_NUMBERS_AM_PM", 14u) && slen < sizeof(buf)) {
             size_t base_len = slen - 6u; /* strip "_AM_PM" */
-            font_copy_bytes(buf, s, base_len);
+            pebble_memcpy_bytes(buf, s, base_len);
             buf[base_len] = '\0';
             return find_sysfont_exact(buf);
         }
         if (cstr_ends_with(s, slen, "_NUMBERS", 8u) && slen + 6u < sizeof(buf)) {
-            font_copy_bytes(buf, s, slen);
-            font_copy_bytes(buf + slen, "_AM_PM", 7u);
+            pebble_memcpy_bytes(buf, s, slen);
+            pebble_memcpy_bytes(buf + slen, "_AM_PM", 7u);
             return find_sysfont_exact(buf);
         }
     }
@@ -804,10 +819,10 @@ static pebble_sysfont_entry_t *find_sysfont_alias(const char *s) {
 
 static pebble_sysfont_entry_t *find_nearest_gothic(const char *s) {
     uint32_t target = parse_font_size_from_key(s);
+    bool want_bold = (target != 0u) && cstr_contains(s, "BOLD");
     if (target == 0u) {
         target = 14u;
     }
-    bool want_bold = cstr_contains(s, "BOLD");
 
     pebble_sysfont_entry_t *best = NULL;
     uint32_t best_diff = 0xFFFFFFFFu;
@@ -896,7 +911,7 @@ static pebble_gfont_t shim_fonts_load_custom_font(void *res_handle) {
             log_font_error(pebble_rt_hal(), "pebble_font: font alloc failed");
             return (pebble_gfont_t)(uintptr_t)PEBBLE_FONT_SCALE_1X;
         }
-        font_zero_bytes(g_custom_fonts, bytes);
+        pebble_memset_bytes(g_custom_fonts, 0u, bytes);
     }
 
     for (uint32_t i = 0u; i < PEBBLE_MAX_CUSTOM_FONTS; ++i) {

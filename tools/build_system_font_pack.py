@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Reproducible Pebble System Font Pack ("PSFP") generator.
 
-Compiles coredevices/PebbleOS Apache-2.0 `.pbf` bitmap fonts and Apache-2.0
-Roboto / Droid Serif `.ttf` fonts into verbatim PFO v3 blobs packed into a
-single self-describing, little-endian `"PSFP"` binary container.
+Compiles coredevices/PebbleOS Apache-2.0 `.pbf` bitmap fonts, Apache-2.0
+Droid Serif `.ttf`, and SIL OFL 1.1 Roboto `.ttf` fonts into verbatim PFO v3
+font payloads (using RLE4 where glyphs fit the 255-unit uint8_t RLE4 limit and
+falling back cleanly to uncompressed 1-bit PFO v3 for oversized display glyphs)
+packed into a single self-describing, little-endian `"PSFP"` binary container.
 
 PSFP v1 Binary Layout (little-endian, 4-byte aligned):
   Header (12 bytes at offset 0):
@@ -16,18 +18,19 @@ PSFP v1 Binary Layout (little-endian, 4-byte aligned):
     [0..31]  char[32]  key          = canonical key without RESOURCE_ID_/FONT_KEY_
                                       prefix (e.g. "GOTHIC_14", "LECO_26_BOLD_NUMBERS_AM_PM"),
                                       ASCII NUL-terminated and zero-padded to 32 bytes
-    [32..35] uint32_t  offset       = 4-byte-aligned absolute byte offset to PFO v3 blob
-    [36..39] uint32_t  length       = exact byte length of PFO v3 blob
+    [32..35] uint32_t  offset       = 4-byte-aligned absolute byte offset to PFO v3 payload
+    [36..39] uint32_t  length       = exact byte length of PFO v3 payload
 
   Payload Section (starting at offset 12 + entry_count * 40):
-    Verbatim PFO v3 font blobs, each starting at a 4-byte-aligned file offset
-    with 0..3 zero padding bytes inserted between blobs as needed.
+    Verbatim PFO v3 font payloads, each starting at a 4-byte-aligned file offset
+    with 0..3 zero padding bytes inserted between payloads as needed.
 """
 
 from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+from enum import Enum
 import hashlib
 import itertools
 import pathlib
@@ -63,15 +66,28 @@ NUMERIC_CPS = frozenset(ord(c) for c in " 0123456789:.,-+/%") | frozenset(
 NUMERIC_AMPM_CPS = NUMERIC_CPS | frozenset(ord(c) for c in "AMPamp")
 
 
+class FontSourceKind(Enum):
+    PBF = "pbf"
+    TTF = "ttf"
+
+
+class GlyphSubset(Enum):
+    FULL_TEXT = "full_text"
+    PBF_ALL = "pbf_all"
+    NUMERIC = "numeric"
+    NUMERIC_AMPM = "numeric_ampm"
+
+
 @dataclass(frozen=True)
 class FontSpec:
     key: str
-    kind: str  # "pbf" or "ttf"
+    kind: FontSourceKind
     relpath: str
-    subset: str  # "full_text", "pbf_all", "numeric", "numeric_ampm"
+    subset: GlyphSubset
     ttf_size: int = 0
     compact: bool = True
     supplement_ttf: str | None = None
+    supplement_pbf: str | None = None
 
 
 @dataclass(frozen=True)
@@ -84,151 +100,212 @@ class Glyph:
     bits: tuple[int, ...]  # row-major 0/1 pixels, len == width * height
 
 
+@dataclass(frozen=True)
+class ParsedPfo:
+    version: int
+    max_height: int
+    num_glyphs: int
+    wildcard_cp: int
+    hash_table_size: int
+    codepoint_bytes: int
+    offset_bytes: int
+    features: int
+    glyphs: dict[int, Glyph]
+
+
 # Complete public Pebble SDK 3/4 System Font catalog (30 keys; excludes AGENCY_FB_*).
 FONT_CATALOG: tuple[FontSpec, ...] = (
     # Gothic (11)
-    FontSpec("GOTHIC_09", "pbf", "pebble/resources/normal/base/pbf/GOTHIC_09.pbf", "full_text"),
-    FontSpec("GOTHIC_14", "pbf", "pebble/resources/common/base/pbf/GOTHIC_14.pbf", "full_text"),
     FontSpec(
-        "GOTHIC_14_BOLD", "pbf", "pebble/resources/normal/base/pbf/GOTHIC_14_BOLD.pbf", "full_text"
+        "GOTHIC_09",
+        FontSourceKind.PBF,
+        "pebble/resources/normal/base/pbf/GOTHIC_09.pbf",
+        GlyphSubset.FULL_TEXT,
     ),
-    FontSpec("GOTHIC_18", "pbf", "pebble/resources/normal/base/pbf/GOTHIC_18.pbf", "full_text"),
     FontSpec(
-        "GOTHIC_18_BOLD", "pbf", "pebble/resources/common/base/pbf/GOTHIC_18_BOLD.pbf", "full_text"
+        "GOTHIC_14",
+        FontSourceKind.PBF,
+        "pebble/resources/common/base/pbf/GOTHIC_14.pbf",
+        GlyphSubset.FULL_TEXT,
     ),
-    FontSpec("GOTHIC_24", "pbf", "pebble/resources/common/base/pbf/GOTHIC_24.pbf", "full_text"),
     FontSpec(
-        "GOTHIC_24_BOLD", "pbf", "pebble/resources/normal/base/pbf/GOTHIC_24_BOLD.pbf", "full_text"
+        "GOTHIC_14_BOLD",
+        FontSourceKind.PBF,
+        "pebble/resources/normal/base/pbf/GOTHIC_14_BOLD.pbf",
+        GlyphSubset.FULL_TEXT,
     ),
-    FontSpec("GOTHIC_28", "pbf", "pebble/resources/normal/base/pbf/GOTHIC_28.pbf", "full_text"),
     FontSpec(
-        "GOTHIC_28_BOLD", "pbf", "pebble/resources/normal/base/pbf/GOTHIC_28_BOLD.pbf", "full_text"
+        "GOTHIC_18",
+        FontSourceKind.PBF,
+        "pebble/resources/normal/base/pbf/GOTHIC_18.pbf",
+        GlyphSubset.FULL_TEXT,
+    ),
+    FontSpec(
+        "GOTHIC_18_BOLD",
+        FontSourceKind.PBF,
+        "pebble/resources/common/base/pbf/GOTHIC_18_BOLD.pbf",
+        GlyphSubset.FULL_TEXT,
+    ),
+    FontSpec(
+        "GOTHIC_24",
+        FontSourceKind.PBF,
+        "pebble/resources/common/base/pbf/GOTHIC_24.pbf",
+        GlyphSubset.FULL_TEXT,
+    ),
+    FontSpec(
+        "GOTHIC_24_BOLD",
+        FontSourceKind.PBF,
+        "pebble/resources/normal/base/pbf/GOTHIC_24_BOLD.pbf",
+        GlyphSubset.FULL_TEXT,
+    ),
+    FontSpec(
+        "GOTHIC_28",
+        FontSourceKind.PBF,
+        "pebble/resources/normal/base/pbf/GOTHIC_28.pbf",
+        GlyphSubset.FULL_TEXT,
+    ),
+    FontSpec(
+        "GOTHIC_28_BOLD",
+        FontSourceKind.PBF,
+        "pebble/resources/normal/base/pbf/GOTHIC_28_BOLD.pbf",
+        GlyphSubset.FULL_TEXT,
     ),
     FontSpec(
         "GOTHIC_36",
-        "pbf",
+        FontSourceKind.PBF,
         "pebble/resources/normal/base/pbf/GOTHIC_36.pbf",
-        "full_text",
+        GlyphSubset.FULL_TEXT,
         compact=False,
     ),
     FontSpec(
         "GOTHIC_36_BOLD",
-        "pbf",
+        FontSourceKind.PBF,
         "pebble/resources/common/base/pbf/GOTHIC_36_BOLD.pbf",
-        "full_text",
+        GlyphSubset.FULL_TEXT,
         compact=False,
     ),
     # Bitham (7)
     FontSpec(
         "BITHAM_18_LIGHT_SUBSET",
-        "pbf",
+        FontSourceKind.PBF,
         "pebble/resources/normal/base/pbf/BITHAM_18_LIGHT_SUBSET.pbf",
-        "pbf_all",
+        GlyphSubset.PBF_ALL,
     ),
     FontSpec(
-        "BITHAM_30_BLACK", "pbf", "pebble/resources/normal/base/pbf/BITHAM_30_BLACK.pbf", "full_text"
+        "BITHAM_30_BLACK",
+        FontSourceKind.PBF,
+        "pebble/resources/normal/base/pbf/BITHAM_30_BLACK.pbf",
+        GlyphSubset.FULL_TEXT,
     ),
     FontSpec(
         "BITHAM_34_LIGHT_SUBSET",
-        "pbf",
+        FontSourceKind.PBF,
         "pebble/resources/normal/base/pbf/BITHAM_34_LIGHT_SUBSET.pbf",
-        "pbf_all",
+        GlyphSubset.PBF_ALL,
     ),
     FontSpec(
         "BITHAM_34_MEDIUM_NUMBERS",
-        "pbf",
+        FontSourceKind.PBF,
         "pebble/resources/normal/base/pbf/BITHAM_34_MEDIUM_NUMBERS.pbf",
-        "pbf_all",
+        GlyphSubset.NUMERIC,
+        supplement_pbf="pebble/resources/normal/base/pbf/BITHAM_30_BLACK.pbf",
     ),
     FontSpec(
-        "BITHAM_42_BOLD", "pbf", "pebble/resources/normal/base/pbf/BITHAM_42_BOLD.pbf", "full_text"
+        "BITHAM_42_BOLD",
+        FontSourceKind.PBF,
+        "pebble/resources/normal/base/pbf/BITHAM_42_BOLD.pbf",
+        GlyphSubset.FULL_TEXT,
     ),
     FontSpec(
-        "BITHAM_42_LIGHT", "pbf", "pebble/resources/normal/base/pbf/BITHAM_42_LIGHT.pbf", "full_text"
+        "BITHAM_42_LIGHT",
+        FontSourceKind.PBF,
+        "pebble/resources/normal/base/pbf/BITHAM_42_LIGHT.pbf",
+        GlyphSubset.FULL_TEXT,
     ),
     FontSpec(
         "BITHAM_42_MEDIUM_NUMBERS",
-        "pbf",
+        FontSourceKind.PBF,
         "pebble/resources/normal/base/pbf/BITHAM_42_MEDIUM_NUMBERS.pbf",
-        "pbf_all",
+        GlyphSubset.NUMERIC,
+        supplement_pbf="pebble/resources/normal/base/pbf/BITHAM_42_BOLD.pbf",
     ),
     # LECO (9)
     FontSpec(
         "LECO_20_BOLD_NUMBERS",
-        "pbf",
+        FontSourceKind.PBF,
         "pebble/resources/normal/base/pbf/LECO_20_BOLD_NUMBERS.pbf",
-        "numeric_ampm",
+        GlyphSubset.NUMERIC_AMPM,
     ),
     FontSpec(
         "LECO_26_BOLD_NUMBERS_AM_PM",
-        "pbf",
+        FontSourceKind.PBF,
         "pebble/resources/normal/base/pbf/LECO_26_BOLD_NUMBERS_AM_PM.pbf",
-        "numeric_ampm",
+        GlyphSubset.NUMERIC_AMPM,
     ),
     FontSpec(
         "LECO_28_LIGHT_NUMBERS",
-        "pbf",
+        FontSourceKind.PBF,
         "pebble/resources/normal/base/pbf/LECO_28_LIGHT_NUMBERS.pbf",
-        "numeric_ampm",
+        GlyphSubset.NUMERIC_AMPM,
     ),
     FontSpec(
         "LECO_32_BOLD_NUMBERS",
-        "pbf",
+        FontSourceKind.PBF,
         "pebble/resources/normal/base/pbf/LECO_32_BOLD_NUMBERS.pbf",
-        "numeric_ampm",
+        GlyphSubset.NUMERIC_AMPM,
     ),
     FontSpec(
         "LECO_36_BOLD_NUMBERS",
-        "pbf",
+        FontSourceKind.PBF,
         "pebble/resources/normal/base/pbf/LECO_36_BOLD_NUMBERS.pbf",
-        "numeric_ampm",
+        GlyphSubset.NUMERIC_AMPM,
     ),
     FontSpec(
         "LECO_38_BOLD_NUMBERS",
-        "pbf",
+        FontSourceKind.PBF,
         "pebble/resources/normal/base/pbf/LECO_38_BOLD_NUMBERS.pbf",
-        "numeric_ampm",
+        GlyphSubset.NUMERIC_AMPM,
     ),
     FontSpec(
         "LECO_42_NUMBERS",
-        "pbf",
+        FontSourceKind.PBF,
         "pebble/resources/normal/base/pbf/LECO_42_NUMBERS.pbf",
-        "numeric_ampm",
+        GlyphSubset.NUMERIC_AMPM,
     ),
     FontSpec(
         "LECO_60_REGULAR_NUMBERS",
-        "pbf",
+        FontSourceKind.PBF,
         "pebble/resources/normal/base/pbf/LECO_60_NUMBERS_AM_PM.pbf",
-        "numeric_ampm",
+        GlyphSubset.NUMERIC_AMPM,
         compact=False,
     ),
     FontSpec(
         "LECO_60_BOLD_NUMBERS",
-        "pbf",
+        FontSourceKind.PBF,
         "pebble/resources/normal/base/pbf/LECO_60_BOLD_NUMBERS_AM_PM.pbf",
-        "numeric_ampm",
+        GlyphSubset.NUMERIC_AMPM,
         compact=False,
     ),
     # Roboto & Droid Serif (3)
     FontSpec(
         "ROBOTO_CONDENSED_21",
-        "ttf",
+        FontSourceKind.TTF,
         "pebble/resources/normal/base/ttf/Roboto-Condensed.ttf",
-        "full_text",
+        GlyphSubset.FULL_TEXT,
         ttf_size=21,
     ),
     FontSpec(
         "ROBOTO_BOLD_SUBSET_49",
-        "ttf",
+        FontSourceKind.TTF,
         "pebble/resources/normal/base/ttf/Roboto-Bold.ttf",
-        "numeric",
+        GlyphSubset.NUMERIC,
         ttf_size=49,
     ),
     FontSpec(
         "DROID_SERIF_28_BOLD",
-        "pbf",
+        FontSourceKind.PBF,
         "pebble/resources/normal/base/pbf/DROID_SERIF_28_BOLD.pbf",
-        "full_text",
+        GlyphSubset.FULL_TEXT,
         ttf_size=28,
         supplement_ttf="pebble/resources/normal/base/ttf/DroidSerif-Bold.ttf",
     ),
@@ -289,6 +366,71 @@ def _synthesize_wildcard_glyph(max_height: int) -> Glyph:
     return Glyph(width=w, height=h, offset_left=1, offset_top=off_top, horiz_advance=adv, bits=tuple(bits))
 
 
+def _stretch_glyph_horizontally(src: Glyph, new_width: int) -> Glyph:
+    """Stretch a glyph horizontally via nearest-column sampling, preserving height & stroke."""
+    w = max(1, min(255, new_width))
+    h = src.height
+    bits: list[int] = []
+    for y in range(h):
+        row_off = y * src.width
+        for x in range(w):
+            sx = (x * src.width) // w
+            bits.append(src.bits[row_off + sx])
+    side_pad = max(1, src.horiz_advance - src.width)
+    adv = _clamp_i8(w + side_pad)
+    return Glyph(
+        width=w,
+        height=h,
+        offset_left=src.offset_left,
+        offset_top=src.offset_top,
+        horiz_advance=adv,
+        bits=tuple(bits),
+    )
+
+
+def _synthesize_bullet_glyph(max_height: int, glyphs: dict[int, Glyph]) -> Glyph:
+    """Synthesize a crisp rounded bullet matching the font's dot weight and hyphen midline."""
+    dot = glyphs.get(ord("."))
+    hyphen = glyphs.get(ord("-"))
+    if dot is not None and dot.width > 0 and dot.height > 0:
+        base_d = max(dot.width, dot.height)
+        d = max(4, min(max_height // 2, int(round(base_d * 1.4))))
+        off_left = max(1, dot.offset_left)
+    else:
+        d = max(4, min(max_height // 2, int(round(max_height * 0.24))))
+        off_left = 1
+
+    bits: list[int] = []
+    r2 = d * d
+    for y in range(d):
+        dy = 2 * y + 1 - d
+        for x in range(d):
+            dx = 2 * x + 1 - d
+            bits.append(1 if (dx * dx + dy * dy) <= r2 else 0)
+
+    if hyphen is not None and hyphen.height > 0:
+        mid_y = hyphen.offset_top + hyphen.height // 2
+    else:
+        mid_y = int(round(max_height * 0.6))
+    off_top = _clamp_i8(mid_y - d // 2)
+    adv = _clamp_i8(d + off_left * 2)
+    return Glyph(width=d, height=d, offset_left=off_left, offset_top=off_top, horiz_advance=adv, bits=tuple(bits))
+
+
+def _synthesize_missing_full_text_symbols(max_height: int, glyphs: dict[int, Glyph]) -> None:
+    """Fill missing en-dash, em-dash, and bullet glyphs cleanly from the font's own metrics."""
+    hyphen = glyphs.get(ord("-"))
+    if hyphen is not None and hyphen.width > 0 and hyphen.height > 0:
+        if 0x2013 not in glyphs:
+            en_w = max(hyphen.width + 2, int(round(hyphen.width * 1.5)))
+            glyphs[0x2013] = _stretch_glyph_horizontally(hyphen, en_w)
+        if 0x2014 not in glyphs:
+            em_w = max(hyphen.width + 4, int(round(hyphen.width * 2.2)))
+            glyphs[0x2014] = _stretch_glyph_horizontally(hyphen, em_w)
+    if 0x2022 not in glyphs:
+        glyphs[0x2022] = _synthesize_bullet_glyph(max_height, glyphs)
+
+
 def _decode_rle4(raw: bytes, width: int, units: int) -> tuple[int, tuple[int, ...]]:
     pixels: list[int] = []
     for u in range(units):
@@ -302,56 +444,99 @@ def _decode_rle4(raw: bytes, width: int, units: int) -> tuple[int, tuple[int, ..
     return len(pixels) // width, tuple(pixels)
 
 
-def decode_pbf(data: bytes) -> tuple[int, int, dict[int, Glyph]]:
-    """Decode an upstream Pebble .pbf (PFO v2/v3) binary into Glyph descriptors."""
-    if len(data) < 8:
-        raise ValueError(f"PBF too short ({len(data)} bytes)")
+def parse_pfo(
+    data: bytes,
+    *,
+    allowed_versions: tuple[int, ...] = (2, 3),
+    strict: bool = False,
+    label: str = "PFO",
+) -> ParsedPfo:
+    """Parse and optionally strictly validate a Pebble PFO v2/v3 font payload."""
+    min_hdr = PFO_HDR_SIZE if (strict or allowed_versions == (PFO_VERSION_3,)) else 8
+    if len(data) < min_hdr:
+        raise ValueError(f"{label}: PFO payload too short ({len(data)} B)")
     version, max_height, num_glyphs, wildcard_cp = struct.unpack_from("<BBHH", data, 0)
+    if version not in allowed_versions:
+        raise ValueError(f"{label}: unsupported PFO version {version}")
     if version == 2:
         ht_size, cp_bytes = struct.unpack_from("<BB", data, 6)
         hdr_size = 8
         features = 0
-    elif version == 3:
-        if len(data) < 10:
-            raise ValueError("PBF v3 header truncated")
-        ht_size, cp_bytes, hdr_size, features = struct.unpack_from("<BBBB", data, 6)
     else:
-        raise ValueError(f"Unsupported PBF version {version}")
+        if len(data) < PFO_HDR_SIZE:
+            raise ValueError(f"{label}: PFO v3 header truncated")
+        ht_size, cp_bytes, hdr_size, features = struct.unpack_from("<BBBB", data, 6)
 
     if features & ~0x03:
-        raise ValueError(f"Unsupported PBF features {features:#x}")
-    if ht_size == 0 or cp_bytes not in (2, 4) or hdr_size < 8:
-        raise ValueError("Invalid PBF header fields")
+        raise ValueError(f"{label}: unsupported PFO features {features:#x}")
+    if ht_size == 0 or cp_bytes not in (2, 4) or hdr_size < (PFO_HDR_SIZE if version == 3 else 8):
+        raise ValueError(f"{label}: invalid PFO header fields")
 
     offset_bytes = 2 if (features & PFO_FEAT_OFFSET_16) else 4
     entry_size = cp_bytes + offset_bytes
     ot_offset = hdr_size + ht_size * 4
     gt_offset = ot_offset + num_glyphs * entry_size
     if gt_offset > len(data):
-        raise ValueError("PBF truncated before glyph table")
+        raise ValueError(f"{label}: truncated before glyph table")
 
     glyphs: dict[int, Glyph] = {}
     for bucket in range(ht_size):
-        _, count, bucket_off = struct.unpack_from("<BBH", data, hdr_size + bucket * 4)
+        hval, count, bucket_off = struct.unpack_from("<BBH", data, hdr_size + bucket * 4)
+        if strict and hval != bucket:
+            raise ValueError(f"{label}: bucket {bucket} has hash_val {hval}")
         for i in range(count):
             pos = ot_offset + bucket_off + i * entry_size
+            if strict and pos + entry_size > gt_offset:
+                raise ValueError(f"{label}: offset table out of bounds")
             cp = struct.unpack_from("<H" if cp_bytes == 2 else "<I", data, pos)[0]
+            if strict and cp % ht_size != bucket:
+                raise ValueError(f"{label}: cp {cp:#x} in wrong bucket {bucket}")
             goff = struct.unpack_from("<H" if offset_bytes == 2 else "<I", data, pos + cp_bytes)[0]
             gpos = gt_offset + goff
+            if strict and gpos + 5 > len(data):
+                raise ValueError(f"{label}: glyph header out of bounds for cp {cp:#x}")
             w, h_or_u, off_left, off_top, adv = struct.unpack_from("<BBbbb", data, gpos)
             dpos = gpos + 5
+            avail = len(data) - dpos
             if w == 0 or h_or_u == 0:
                 glyphs[cp] = Glyph(0, 0, off_left, off_top, adv, ())
             elif features & PFO_FEAT_RLE4:
                 need = (h_or_u + 1) // 2
+                if strict and (need > PFO_MAX_GLYPH_BYTES or need > avail):
+                    raise ValueError(f"{label}: RLE4 glyph {cp:#x} exceeds buffer ({need})")
                 h, bits = _decode_rle4(data[dpos : dpos + need], w, h_or_u)
                 glyphs[cp] = Glyph(w, h, off_left, off_top, adv, bits)
             else:
                 need = (w * h_or_u + 7) // 8
+                if strict and (need > PFO_MAX_GLYPH_BYTES or need > avail):
+                    raise ValueError(f"{label}: plain glyph {cp:#x} exceeds buffer ({need})")
                 raw = data[dpos : dpos + need]
                 bits = tuple((raw[idx >> 3] >> (idx & 7)) & 1 for idx in range(w * h_or_u))
                 glyphs[cp] = Glyph(w, h_or_u, off_left, off_top, adv, bits)
-    return max_height, wildcard_cp, glyphs
+
+    if strict:
+        if len(glyphs) != num_glyphs:
+            raise ValueError(f"{label}: decoded {len(glyphs)} glyphs != header {num_glyphs}")
+        if wildcard_cp not in glyphs:
+            raise ValueError(f"{label}: missing wildcard codepoint {wildcard_cp:#x}")
+
+    return ParsedPfo(
+        version=version,
+        max_height=max_height,
+        num_glyphs=num_glyphs,
+        wildcard_cp=wildcard_cp,
+        hash_table_size=ht_size,
+        codepoint_bytes=cp_bytes,
+        offset_bytes=offset_bytes,
+        features=features,
+        glyphs=glyphs,
+    )
+
+
+def decode_pbf(data: bytes) -> tuple[int, int, dict[int, Glyph]]:
+    """Decode an upstream Pebble .pbf (PFO v2/v3) binary into Glyph descriptors."""
+    parsed = parse_pfo(data, allowed_versions=(2, 3), strict=False, label="PBF")
+    return parsed.max_height, parsed.wildcard_cp, parsed.glyphs
 
 
 def rasterize_ttf_char(font: ImageFont.FreeTypeFont, max_height: int, cp: int) -> Glyph:
@@ -432,7 +617,7 @@ def _choose_hash_table_size(num_glyphs: int) -> int:
 
 
 def encode_pfo_v3(max_height: int, glyphs: dict[int, Glyph], wildcard_cp: int = WILDCARD_CP) -> bytes:
-    """Encode glyphs into a deterministic PFO v3 blob compatible with pebble_font.c.
+    """Encode glyphs into a deterministic PFO v3 payload compatible with pebble_font.c.
 
     Uses FEATURE_OFFSET_16 | FEATURE_RLE4 whenever every glyph fits within 255
     RLE4 units and 1024 payload bytes, falling back cleanly to plain 1-bit PFO v3
@@ -459,9 +644,9 @@ def encode_pfo_v3(max_height: int, glyphs: dict[int, Glyph], wildcard_cp: int = 
         else:
             rle_encoded[cp] = (b"", 0)
 
-    # Deduplicate identical glyph blobs while preserving deterministic order.
+    # Deduplicate identical glyph payloads while preserving deterministic order.
     glyph_table = bytearray(b"\x00\x00\x00\x00")
-    blob_offsets: dict[bytes, int] = {}
+    entry_offsets: dict[bytes, int] = {}
     cp_offsets: list[tuple[int, int]] = []
     for cp in sorted_cps:
         g = glyphs[cp]
@@ -481,15 +666,15 @@ def encode_pfo_v3(max_height: int, glyphs: dict[int, Glyph], wildcard_cp: int = 
             h_or_u = g.height
             w = g.width
 
-        entry_blob = (
+        entry_bytes = (
             struct.pack("<BBbbb", w, h_or_u, g.offset_left, g.offset_top, g.horiz_advance)
             + payload
         )
-        goff = blob_offsets.get(entry_blob)
+        goff = entry_offsets.get(entry_bytes)
         if goff is None:
             goff = len(glyph_table)
-            blob_offsets[entry_blob] = goff
-            glyph_table += entry_blob
+            entry_offsets[entry_bytes] = goff
+            glyph_table += entry_bytes
         cp_offsets.append((cp, goff))
 
     cp_bytes = 2 if max(sorted_cps) <= 0xFFFF else 4
@@ -532,61 +717,14 @@ def encode_pfo_v3(max_height: int, glyphs: dict[int, Glyph], wildcard_cp: int = 
     return bytes(header + hash_table + offset_table + glyph_table)
 
 
-def verify_pfo_v3(blob: bytes, font_key: str) -> None:
-    """Verify every generated PFO v3 blob against runtime/core/src/pebble_font.c rules."""
-    if len(blob) < PFO_HDR_SIZE:
-        raise ValueError(f"{font_key}: PFO blob too short ({len(blob)} B)")
-    ver, max_h, num_g, wild, ht_sz, cp_b, hdr_sz, feat = struct.unpack_from("<BBHHBBBB", blob, 0)
-    if ver != PFO_VERSION_3 or hdr_sz < PFO_HDR_SIZE or ht_sz == 0 or cp_b not in (2, 4):
-        raise ValueError(f"{font_key}: invalid PFO v3 header")
-    if feat & ~0x03:
-        raise ValueError(f"{font_key}: unsupported PFO features {feat:#x}")
-    off_b = 2 if (feat & PFO_FEAT_OFFSET_16) else 4
-    ent_sz = cp_b + off_b
-    ot_off = hdr_sz + ht_sz * 4
-    gt_off = ot_off + num_g * ent_sz
-    if gt_off > len(blob):
-        raise ValueError(f"{font_key}: truncated before glyph table")
-
-    seen: set[int] = set()
-    for b in range(ht_sz):
-        hval, cnt, boff = struct.unpack_from("<BBH", blob, hdr_sz + b * 4)
-        if hval != b:
-            raise ValueError(f"{font_key}: bucket {b} has hash_val {hval}")
-        for i in range(cnt):
-            rel = ot_off + boff + i * ent_sz
-            if rel + ent_sz > gt_off:
-                raise ValueError(f"{font_key}: offset table out of bounds")
-            cp = struct.unpack_from("<H" if cp_b == 2 else "<I", blob, rel)[0]
-            if cp % ht_sz != b:
-                raise ValueError(f"{font_key}: cp {cp:#x} in wrong bucket {b}")
-            goff = struct.unpack_from("<H" if off_b == 2 else "<I", blob, rel + cp_b)[0]
-            gpos = gt_off + goff
-            if gpos + 5 > len(blob):
-                raise ValueError(f"{font_key}: glyph header out of bounds for cp {cp:#x}")
-            w, h_or_u, _, _, _ = struct.unpack_from("<BBbbb", blob, gpos)
-            dpos = gpos + 5
-            avail = len(blob) - dpos
-            if w > 0 and h_or_u > 0:
-                if feat & PFO_FEAT_RLE4:
-                    need = (h_or_u + 1) // 2
-                    if need > PFO_MAX_GLYPH_BYTES or need > avail:
-                        raise ValueError(f"{font_key}: RLE4 glyph {cp:#x} exceeds buffer ({need})")
-                    _decode_rle4(blob[dpos : dpos + need], w, h_or_u)
-                else:
-                    need = (w * h_or_u + 7) // 8
-                    if need > PFO_MAX_GLYPH_BYTES or need > avail:
-                        raise ValueError(f"{font_key}: plain glyph {cp:#x} exceeds buffer ({need})")
-            seen.add(cp)
-    if len(seen) != num_g:
-        raise ValueError(f"{font_key}: decoded {len(seen)} glyphs != header {num_g}")
-    if wild not in seen:
-        raise ValueError(f"{font_key}: missing wildcard codepoint {wild:#x}")
+def verify_pfo_v3(pfo_payload: bytes, font_key: str) -> None:
+    """Verify every generated PFO v3 payload against runtime/core/src/pebble_font.c rules."""
+    parse_pfo(pfo_payload, allowed_versions=(PFO_VERSION_3,), strict=True, label=font_key)
 
 
-def pack_psfp(blobs: dict[str, bytes]) -> bytes:
-    """Pack canonical key -> PFO v3 blobs into a deterministic PSFP v1 container."""
-    sorted_keys = sorted(blobs.keys())
+def pack_psfp(payloads: dict[str, bytes]) -> bytes:
+    """Pack canonical key -> PFO v3 payloads into a deterministic PSFP v1 container."""
+    sorted_keys = sorted(payloads.keys())
     entry_count = len(sorted_keys)
     dir_end = PSFP_HEADER_SIZE + entry_count * PSFP_ENTRY_SIZE
 
@@ -596,29 +734,29 @@ def pack_psfp(blobs: dict[str, bytes]) -> bytes:
         key_bytes = key.encode("ascii")
         if len(key_bytes) >= PSFP_KEY_BYTES:
             raise ValueError(f"Font key exceeds {PSFP_KEY_BYTES - 1} ASCII bytes: {key}")
-        blob = blobs[key]
-        if not blob:
-            raise ValueError(f"Empty PFO blob for key {key}")
+        pfo_payload = payloads[key]
+        if not pfo_payload:
+            raise ValueError(f"Empty PFO font payload for key {key}")
         while len(payload) % 4 != 0:
             payload.append(0)
         offset = dir_end + len(payload)
-        directory += struct.pack("<32sII", key_bytes.ljust(PSFP_KEY_BYTES, b"\x00"), offset, len(blob))
-        payload += blob
+        directory += struct.pack("<32sII", key_bytes.ljust(PSFP_KEY_BYTES, b"\x00"), offset, len(pfo_payload))
+        payload += pfo_payload
 
     header = struct.pack("<4sHHI", PSFP_MAGIC, PSFP_VERSION, entry_count, 0)
     return bytes(header + directory + payload)
 
 
-def _subset_codepoints(name: str) -> frozenset[int] | None:
-    if name == "full_text":
+def _subset_codepoints(subset: GlyphSubset) -> frozenset[int] | None:
+    if subset is GlyphSubset.FULL_TEXT:
         return FULL_TEXT_CPS
-    if name == "numeric":
+    if subset is GlyphSubset.NUMERIC:
         return NUMERIC_CPS
-    if name == "numeric_ampm":
+    if subset is GlyphSubset.NUMERIC_AMPM:
         return NUMERIC_AMPM_CPS
-    if name == "pbf_all":
+    if subset is GlyphSubset.PBF_ALL:
         return None
-    raise ValueError(f"Unknown subset mode: {name}")
+    raise ValueError(f"Unknown subset mode: {subset}")
 
 
 def _fetch_upstream_file(relpath: str, dest: pathlib.Path) -> None:
@@ -655,16 +793,50 @@ def _ensure_source(sources_dir: pathlib.Path, relpath: str, *, fetch: bool, veri
     return path
 
 
-def build_font_blob(
+def _supplement_from_pbf(
+    glyphs: dict[int, Glyph],
+    target_max_h: int,
+    keep_cps: frozenset[int],
+    supp_path: pathlib.Path,
+) -> None:
+    """Pull missing codepoints from a sibling .pbf font, aligning vertical offset cleanly."""
+    supp_max_h, _, supp_glyphs = decode_pbf(supp_path.read_bytes())
+    scale_y = (target_max_h / supp_max_h) if supp_max_h > 0 else 1.0
+    for cp in sorted(keep_cps):
+        if cp in glyphs or cp == WILDCARD_CP:
+            continue
+        sg = supp_glyphs.get(cp)
+        if sg is None:
+            continue
+        if sg.width == 0 or sg.height == 0:
+            glyphs[cp] = Glyph(0, 0, sg.offset_left, _clamp_i8(target_max_h), sg.horiz_advance, ())
+        else:
+            adj_top = sg.offset_top if supp_max_h == target_max_h else _clamp_i8(int(round(sg.offset_top * scale_y)))
+            glyphs[cp] = Glyph(
+                width=sg.width,
+                height=sg.height,
+                offset_left=sg.offset_left,
+                offset_top=adj_top,
+                horiz_advance=sg.horiz_advance,
+                bits=sg.bits,
+            )
+
+
+def build_pfo_payload(
     spec: FontSpec, sources_dir: pathlib.Path, *, fetch: bool = False, verify_hashes: bool = False
 ) -> bytes:
     src_path = _ensure_source(sources_dir, spec.relpath, fetch=fetch, verify_hashes=verify_hashes)
     keep_cps = _subset_codepoints(spec.subset)
 
-    if spec.kind == "pbf":
-        max_h, wild, glyphs = decode_pbf(src_path.read_bytes())
+    if spec.kind is FontSourceKind.PBF:
+        max_h, _, glyphs = decode_pbf(src_path.read_bytes())
         if keep_cps is not None:
             glyphs = {cp: g for cp, g in glyphs.items() if cp in keep_cps}
+        if spec.supplement_pbf is not None and keep_cps is not None:
+            supp_pbf_path = _ensure_source(
+                sources_dir, spec.supplement_pbf, fetch=fetch, verify_hashes=verify_hashes
+            )
+            _supplement_from_pbf(glyphs, max_h, keep_cps, supp_pbf_path)
         if spec.supplement_ttf is not None and keep_cps is not None:
             supp_path = sources_dir / spec.supplement_ttf
             if fetch and not supp_path.is_file():
@@ -677,19 +849,21 @@ def build_font_blob(
                         g = rasterize_ttf_char(font, max_h, cp)
                         if g.width > 0 and g.height > 0:
                             glyphs[cp] = g
+        if spec.subset is GlyphSubset.FULL_TEXT:
+            _synthesize_missing_full_text_symbols(max_h, glyphs)
         if WILDCARD_CP not in glyphs:
             glyphs[WILDCARD_CP] = _synthesize_wildcard_glyph(max_h)
-        blob = encode_pfo_v3(max_h, glyphs, wildcard_cp=WILDCARD_CP)
-    elif spec.kind == "ttf":
+        pfo_payload = encode_pfo_v3(max_h, glyphs, wildcard_cp=WILDCARD_CP)
+    elif spec.kind is FontSourceKind.TTF:
         if keep_cps is None:
             raise ValueError(f"TTF font {spec.key} requires an explicit subset")
         max_h, glyphs = rasterize_ttf_subset(src_path, spec.ttf_size, keep_cps)
-        blob = encode_pfo_v3(max_h, glyphs, wildcard_cp=WILDCARD_CP)
+        pfo_payload = encode_pfo_v3(max_h, glyphs, wildcard_cp=WILDCARD_CP)
     else:
         raise ValueError(f"Unsupported font source kind: {spec.kind}")
 
-    verify_pfo_v3(blob, spec.key)
-    return blob
+    verify_pfo_v3(pfo_payload, spec.key)
+    return pfo_payload
 
 
 def build_pack(
@@ -702,11 +876,11 @@ def build_pack(
     if profile not in ("full", "compact"):
         raise ValueError(f"Unsupported profile: {profile}")
     specs = [s for s in FONT_CATALOG if profile == "full" or s.compact]
-    blobs = {
-        spec.key: build_font_blob(spec, sources_dir, fetch=fetch, verify_hashes=verify_hashes)
+    payloads = {
+        spec.key: build_pfo_payload(spec, sources_dir, fetch=fetch, verify_hashes=verify_hashes)
         for spec in specs
     }
-    return pack_psfp(blobs)
+    return pack_psfp(payloads)
 
 
 def main(argv: list[str] | None = None) -> int:

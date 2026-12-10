@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import pathlib
+import shutil
+import struct
+import subprocess
 import tempfile
 import threading
 import zipfile
@@ -15,6 +18,9 @@ from tests.pbw_builder import build_pebble_app_bin
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 RUNNER_BIN = REPO_ROOT / "build" / "pebble-runner"
+BUNDLED_PSFP = REPO_ROOT / "python" / "halo_atlas" / "assets" / "pebble_system_fonts.psfp"
+FRAME_MAGIC = b"HALO"
+FRAME_RGB888_BYTES = 256 * 256 * 3
 
 
 def pack_pbw(
@@ -93,3 +99,78 @@ def display_px(frame: np.ndarray, x: int, y: int, *, platform: str = "chalk") ->
     ox, oy = (56, 44) if platform in ("basalt", "aplite") else (38, 38)
     r, g, b = frame[oy + y, ox + x]
     return int(r), int(g), int(b)
+
+
+def find_qemu_arm() -> str:
+    qemu = shutil.which("qemu-arm-static") or shutil.which("qemu-arm")
+    if not qemu:
+        raise RuntimeError("qemu-arm-static (or qemu-arm) not found on PATH")
+    return qemu
+
+
+def parse_streamed_frames(stdout: bytes) -> list[np.ndarray]:
+    frames: list[np.ndarray] = []
+    pos = 0
+    while pos < len(stdout):
+        if pos + 8 > len(stdout) or stdout[pos : pos + 4] != FRAME_MAGIC:
+            raise AssertionError(
+                f"desynchronized frame stream at offset {pos}: {stdout[pos : pos + 8]!r}"
+            )
+        (payload_len,) = struct.unpack_from("<I", stdout, pos + 4)
+        if payload_len != FRAME_RGB888_BYTES or pos + 8 + payload_len > len(stdout):
+            raise AssertionError(f"truncated or invalid frame payload size {payload_len} at {pos}")
+        rgb = stdout[pos + 8 : pos + 8 + payload_len]
+        frames.append(np.frombuffer(rgb, dtype=np.uint8).reshape(256, 256, 3).copy())
+        pos += 8 + payload_len
+    return frames
+
+
+def run_posix_runner(
+    app_bin: bytes,
+    *,
+    system_fonts: pathlib.Path | None = None,
+    resources_pbpack: bytes | None = None,
+    platform: str = "chalk",
+    max_frames: int = 1,
+    time_epoch: int | None = None,
+) -> tuple[int, list[np.ndarray], str]:
+    qemu = find_qemu_arm()
+    with tempfile.TemporaryDirectory() as tmp:
+        d = pathlib.Path(tmp)
+        bin_path = d / "pebble-app.bin"
+        bin_path.write_bytes(app_bin)
+
+        cmd = [
+            qemu,
+            str(RUNNER_BIN),
+            "--stream-frames",
+            "--platform",
+            platform,
+            "--max-frames",
+            str(max_frames),
+        ]
+        if time_epoch is not None:
+            cmd.extend(["--time-epoch", str(time_epoch)])
+        if resources_pbpack is not None:
+            res_path = d / "app_resources.pbpack"
+            res_path.write_bytes(resources_pbpack)
+            cmd.extend(["--resources", str(res_path)])
+        if system_fonts is not None:
+            cmd.extend(["--system-fonts", str(system_fonts)])
+        cmd.append(str(bin_path))
+
+        proc = subprocess.run(cmd, capture_output=True, timeout=30)
+        stderr = proc.stderr.decode("utf-8", errors="replace")
+        frames = parse_streamed_frames(proc.stdout) if proc.returncode == 0 else []
+        return proc.returncode, frames, stderr
+
+
+def display_region(
+    frame: np.ndarray, x: int, y: int, w: int, h: int, *, platform: str = "chalk"
+) -> np.ndarray:
+    ox, oy = (56, 44) if platform in ("basalt", "aplite") else (38, 38)
+    return frame[oy + y : oy + y + h, ox + x : ox + x + w]
+
+
+def count_color(region: np.ndarray, rgb: tuple[int, int, int]) -> int:
+    return int(np.count_nonzero(np.all(region == list(rgb), axis=2)))

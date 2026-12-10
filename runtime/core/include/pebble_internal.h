@@ -28,6 +28,7 @@ static inline void pebble_memset_bytes(void *dst, uint8_t val, size_t len) {
     uint8_t *p = (uint8_t *)dst;
     for (size_t i = 0u; i < len; ++i) {
         p[i] = val;
+        __asm__ volatile("" : : : "memory");
     }
 }
 
@@ -36,6 +37,7 @@ static inline void pebble_memcpy_bytes(void *dst, const void *src, size_t len) {
     const uint8_t *s = (const uint8_t *)src;
     for (size_t i = 0u; i < len; ++i) {
         d[i] = s[i];
+        __asm__ volatile("" : : : "memory");
     }
 }
 const pebble_run_opts_t *pebble_rt_opts(void);
@@ -141,6 +143,8 @@ void pebble_font_reset(const pebble_hal_t *hal);
 void pebble_font_deinit(void);
 void pebble_font_register_syscalls(void **table);
 pebble_gfont_t pebble_font_get_system(const char *font_key);
+uint8_t pebble_font_line_height(pebble_gfont_t font);
+void pebble_font_cap_metrics(pebble_gfont_t font, int16_t *cap_top_out, int16_t *cap_height_out);
 void pebble_font_draw_text(
     pebble_gcontext_t *ctx,
     const char *text,
