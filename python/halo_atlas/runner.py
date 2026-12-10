@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import select
@@ -31,6 +32,11 @@ def default_runner_path() -> Path:
 
 def default_companion_script() -> Path:
     return Path(__file__).resolve().parent / "pebblekit_js.mjs"
+
+
+def default_system_fonts_path() -> Path | None:
+    candidate = Path(__file__).resolve().parent / "assets" / "pebble_system_fonts.psfp"
+    return candidate if candidate.is_file() else None
 
 
 def _read_exact(stream, n: int) -> bytes | None:
@@ -62,6 +68,19 @@ class RunnerOptions:
     configure: bool = False
     no_browser: bool = False
     clock_12h: bool = False
+    system_fonts: Path | str | None = None
+    no_system_fonts: bool = False
+
+
+def _resolve_system_fonts_path(options: RunnerOptions) -> Path | None:
+    if options.no_system_fonts:
+        return None
+    if options.system_fonts is not None:
+        return Path(options.system_fonts)
+    env_path = os.environ.get("HALO_ATLAS_SYSTEM_FONTS", "").strip()
+    if env_path:
+        return Path(env_path)
+    return default_system_fonts_path()
 
 
 def _resolve_config_payload(config: str | None) -> str | None:
@@ -383,6 +402,9 @@ class PebbleRunnerSession:
             ]
             if res_path is not None:
                 cmd.extend(["--resources", str(res_path)])
+            sysfonts_path = _resolve_system_fonts_path(opts)
+            if sysfonts_path is not None:
+                cmd.extend(["--system-fonts", str(sysfonts_path)])
             if persist_file is not None:
                 cmd.extend(["--persist", str(persist_file)])
             if runner_sock is not None:

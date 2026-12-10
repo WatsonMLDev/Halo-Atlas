@@ -483,7 +483,7 @@ static pebble_text_layer_t *create_text_layer_common(pebble_grect_t frame) {
     init_layer(&tl->layer, frame);
     tl->layer.update_proc = text_layer_render_proc;
     tl->text = NULL;
-    tl->font = (pebble_gfont_t)(uintptr_t)PEBBLE_FONT_SCALE_1X;
+    tl->font = pebble_font_get_system("RESOURCE_ID_GOTHIC_14_BOLD");
     tl->text_color.argb = PEBBLE_GCOLOR_BLACK;
     tl->bg_color.argb = PEBBLE_GCOLOR_WHITE;
     tl->overflow_mode = PEBBLE_TEXT_OVERFLOW_WORD_WRAP;

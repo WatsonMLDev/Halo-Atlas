@@ -24,6 +24,10 @@ typedef struct pebble_status_bar_data {
 
 typedef struct pebble_layer pebble_status_bar_layer_t;
 
+static bool font_is_pfo(pebble_gfont_t font) {
+    return (uintptr_t)font > (uintptr_t)PEBBLE_FONT_SCALE_3X;
+}
+
 static void status_bar_update_proc(pebble_layer_t *layer, pebble_gcontext_t *ctx) {
     const pebble_status_bar_data_t *sb =
         (const pebble_status_bar_data_t *)pebble_layer_get_data_internal(layer);
@@ -53,16 +57,23 @@ static void status_bar_update_proc(pebble_layer_t *layer, pebble_gcontext_t *ctx
     const char *fmt = pebble_clock_is_24h_style_internal() ? "%H:%M" : "%I:%M";
     (void)pebble_strftime_internal(time_buf, sizeof(time_buf), fmt, &now_tm);
 
-    int16_t text_y = (bounds.size.h > 8) ? (int16_t)((bounds.size.h - 8) / 2) : 0;
+    pebble_gfont_t font = pebble_font_get_system("RESOURCE_ID_GOTHIC_14");
+    int16_t avail_h =
+        (sb->separator_mode == PEBBLE_STATUS_BAR_SEP_DOTTED && bounds.size.h > 1)
+            ? (int16_t)(bounds.size.h - 1)
+            : bounds.size.h;
+    int16_t text_y = font_is_pfo(font)
+                         ? (int16_t)((bounds.size.h - 18) / 2)
+                         : ((bounds.size.h > 8) ? (int16_t)((bounds.size.h - 8) / 2) : 0);
     pebble_grect_t text_box = {
         .origin = {.x = 0, .y = text_y},
-        .size = {.w = bounds.size.w, .h = (int16_t)(bounds.size.h - text_y)},
+        .size = {.w = bounds.size.w, .h = (int16_t)(avail_h - text_y)},
     };
     pebble_gfx_set_text_color_internal(ctx, sb->fg_color);
     pebble_font_draw_text(
         ctx,
         time_buf,
-        (pebble_gfont_t)(uintptr_t)PEBBLE_FONT_SCALE_1X,
+        font,
         text_box,
         PEBBLE_TEXT_OVERFLOW_FILL,
         PEBBLE_TEXT_ALIGN_CENTER);
@@ -1417,13 +1428,36 @@ static void menu_cell_basic_draw_internal(
 
     if (title != NULL && subtitle != NULL) {
         bool big_title = (h >= 34);
-        pebble_gfont_t tfont =
-            (pebble_gfont_t)(uintptr_t)(big_title ? PEBBLE_FONT_SCALE_2X : PEBBLE_FONT_SCALE_1X);
-        int16_t ty = big_title ? 6 : 3;
-        int16_t th = big_title ? 18 : 10;
-        int16_t sy = big_title ? (int16_t)(ty + 20) : (int16_t)(h / 2 + 1);
-        int16_t sh = (int16_t)(h - sy);
-        if (sh < 8) sh = 8;
+        pebble_gfont_t tfont = pebble_font_get_system(
+            big_title ? "RESOURCE_ID_GOTHIC_24_BOLD" : "RESOURCE_ID_GOTHIC_14_BOLD");
+        pebble_gfont_t sfont = pebble_font_get_system(
+            big_title ? "RESOURCE_ID_GOTHIC_18" : "RESOURCE_ID_GOTHIC_14");
+        int16_t ty;
+        int16_t th;
+        int16_t sy;
+        int16_t sh;
+        if (font_is_pfo(tfont)) {
+            if (big_title) {
+                ty = -5;
+                th = 28;
+                sy = (h >= 44) ? 17 : 16;
+                sh = (int16_t)(h - sy);
+                if (sh > 22) sh = 22;
+                if (sh < 14) sh = 14;
+            } else {
+                ty = -2;
+                th = 16;
+                sy = (int16_t)(h / 2 - 2);
+                sh = (int16_t)(h - sy);
+                if (sh < 14) sh = 14;
+            }
+        } else {
+            ty = big_title ? 6 : 3;
+            th = big_title ? 18 : 10;
+            sy = big_title ? (int16_t)(ty + 20) : (int16_t)(h / 2 + 1);
+            sh = (int16_t)(h - sy);
+            if (sh < 8) sh = 8;
+        }
         pebble_font_draw_text(
             ctx,
             title,
@@ -1434,16 +1468,21 @@ static void menu_cell_basic_draw_internal(
         pebble_font_draw_text(
             ctx,
             subtitle,
-            (pebble_gfont_t)(uintptr_t)PEBBLE_FONT_SCALE_1X,
+            sfont,
             (pebble_grect_t){.origin = {x, sy}, .size = {tw, sh}},
             PEBBLE_TEXT_OVERFLOW_TRAILING_ELLIPSIS,
             PEBBLE_TEXT_ALIGN_LEFT);
     } else if (title != NULL) {
         bool big_title = (h >= 24);
-        int16_t fh = big_title ? 16 : 8;
-        int16_t ty = (h > fh) ? (int16_t)((h - fh) / 2) : 0;
-        pebble_gfont_t tfont =
-            (pebble_gfont_t)(uintptr_t)(big_title ? PEBBLE_FONT_SCALE_2X : PEBBLE_FONT_SCALE_1X);
+        pebble_gfont_t tfont = pebble_font_get_system(
+            big_title ? "RESOURCE_ID_GOTHIC_24_BOLD" : "RESOURCE_ID_GOTHIC_14_BOLD");
+        int16_t ty;
+        if (font_is_pfo(tfont)) {
+            ty = big_title ? (int16_t)((h - 34) / 2) : (int16_t)((h - 19) / 2);
+        } else {
+            int16_t fh = big_title ? 16 : 8;
+            ty = (h > fh) ? (int16_t)((h - fh) / 2) : 0;
+        }
         pebble_font_draw_text(
             ctx,
             title,
@@ -1452,11 +1491,14 @@ static void menu_cell_basic_draw_internal(
             PEBBLE_TEXT_OVERFLOW_TRAILING_ELLIPSIS,
             PEBBLE_TEXT_ALIGN_LEFT);
     } else if (subtitle != NULL) {
-        int16_t sy = (h > 8) ? (int16_t)((h - 8) / 2) : 0;
+        pebble_gfont_t sfont = pebble_font_get_system("RESOURCE_ID_GOTHIC_18");
+        int16_t sy = font_is_pfo(sfont)
+                         ? (int16_t)((h - 25) / 2)
+                         : ((h > 8) ? (int16_t)((h - 8) / 2) : 0);
         pebble_font_draw_text(
             ctx,
             subtitle,
-            (pebble_gfont_t)(uintptr_t)PEBBLE_FONT_SCALE_1X,
+            sfont,
             (pebble_grect_t){.origin = {x, sy}, .size = {tw, (int16_t)(h - sy)}},
             PEBBLE_TEXT_OVERFLOW_TRAILING_ELLIPSIS,
             PEBBLE_TEXT_ALIGN_LEFT);
@@ -1476,11 +1518,14 @@ static void menu_cell_basic_header_draw_internal(
     if (w <= 10 || h <= 0) {
         return;
     }
-    int16_t ty = (h > 8) ? (int16_t)((h - 8) / 2) : 0;
+    pebble_gfont_t hfont = pebble_font_get_system("RESOURCE_ID_GOTHIC_14_BOLD");
+    int16_t ty = font_is_pfo(hfont)
+                     ? (int16_t)((h - 19) / 2)
+                     : ((h > 8) ? (int16_t)((h - 8) / 2) : 0);
     pebble_font_draw_text(
         ctx,
         title,
-        (pebble_gfont_t)(uintptr_t)PEBBLE_FONT_SCALE_1X,
+        hfont,
         (pebble_grect_t){.origin = {5, ty}, .size = {(int16_t)(w - 10), (int16_t)(h - ty)}},
         PEBBLE_TEXT_OVERFLOW_TRAILING_ELLIPSIS,
         PEBBLE_TEXT_ALIGN_LEFT);
