@@ -144,3 +144,19 @@ Verified end-to-end against `brilliantlabsAR/halo-firmware@f4c9bfe` (`v0.8.34`) 
 2. **`halo-emulator 3.0.0` Compatibility Hardening:**
    * `python/halo_atlas/emulator.py` now guards `frame.pebble.*` via `halo_emulator.lua_runtime`'s `_GUARD_LUA` / `_guard_table` (matching `3.0.0` Lua string errors and `pcall`-proof `stop()` unwinding) and routes Pebble button/tap inputs at `_event_queue.put` so `3.0.0`'s eager `dispatch_pending()` cannot steal Watchapp clicks or drop `Event(type="ancs")`.
    * `python/halo_atlas/cli.py`'s Lua launcher calls `frame.display.power_save(false)` before `frame.pebble.run(...)` to mirror `v0.8.34` hardware display-wake behavior.
+
+---
+
+## 7. External System Font Pack (`PSFP`) & Zephyr LittleFS Gate Findings (Spec #12 / Ticket #16)
+
+Verified end-to-end via `tools/run_zephyr_gate.sh all` after wiring `pebble_hal_t.read_system_font`, transient `"PSFP"` **System Font Pack** loading in `pebble_font.c`, and optional LittleFS loading (`CONFIG_PEBBLE_COMPAT_SYSTEM_FONTS_PATH`, default `"/lfs/pebble_system_fonts.psfp"`, silent `0`-byte fallback to Dogica when absent) in `runtime/hal/zephyr/pebble_hal_zephyr.c`:
+
+1. **`halo-firmware v0.8.34` Debug `--sysbuild` OTA Gate (`-b halo`, signed via `image.py`, 0 `pebble_compat` warnings):**
+   * `FLASH` (`slot0_partition`): **`740,040 B / 740 KB (97.66%)`** (`+1,836 B` / `+1.8 KB` code delta vs pre-System-Font-Pack `v0.8.34`; **`0 B`** font bitmap `.rodata`; **`17,720 B` / `17.3 KB` free** in Debug `slot0`).
+   * `RAM` (DTCM): **`863,140 B / 856 KB (98.47%)`** (**`-696 B`** vs pre-System-Font-Pack `863,836 B` after moving custom-font slots to transient `alloc_data` with `0 B` added static `.bss` in the Zephyr HAL; total `pebble_compat` delta `+4,816 B` / `+4.7 KB` over `v0.8.34` baseline `858,324 B`, leaving **`13,404 B` / `13.1 KB` free** static DTCM RAM).
+   * `ITCM`: **`60,480 B / 512 KB (11.54%)`** (unchanged).
+   * `mcuboot`: `107,152 B / 128 KB (81.75%)` Flash, `213 KB / 856 KB (24.88%)` RAM.
+2. **Cortex-M55 QEMU Verification Gate (`mps3_an547`):**
+   * Result: **`PEBBLE_QEMU_GATE: PASS`** (`0` `pebble_compat` warnings).
+   * Exercises `hal.read_system_font` silent `0`-byte fallback (when no pack is mounted) and in-memory `system_font_buf` slice reads alongside unmodified `test-app.pbw` ITCM execution (`851` syscalls, `2` frames, `29,422 -> 29,807` lit pixels across `92` changed rows, `free=14->14`) and DTCM `XN`/`PXN`-clearing + live `k_timer`/`k_msgq` quit + MPU restoration (`free=14->12->14`, `restored=1`, `sleeps=5`, `timer_fires=5`).
+   * Peak `main` thread stack usage: **`3,280 / 8,192 B`** (~3.2 KB).

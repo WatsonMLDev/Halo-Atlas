@@ -57,6 +57,11 @@ typedef struct {
 	/* Optional in-memory resource pack (takes precedence over resource_path when non-NULL). */
 	const uint8_t *resource_buf;
 	size_t resource_len;
+	/* Optional LittleFS path for external System Font Pack (overrides Kconfig default when non-empty). */
+	const char *system_font_path;
+	/* Optional in-memory System Font Pack (takes precedence over system_font_path when non-NULL and len > 0). */
+	const uint8_t *system_font_buf;
+	size_t system_font_len;
 	/* Optional LittleFS path for per-app persistent KV storage (e.g. "/lfs/pebble/app.kv"). */
 	const char *persist_path;
 	/* Initial Unix UTC epoch seconds used when HAL wall-clock time is queried. */
