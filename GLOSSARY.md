@@ -39,3 +39,11 @@ _Avoid_: syscall vector, import table, shim array
 **PDC**:
 A Pebble Draw Command vector graphic resource representing either a single scalable vector image or a timed multi-frame vector animation.
 _Avoid_: vector icon file, draw list, SVG asset
+
+**System Font**:
+A built-in PebbleOS typeface resolved by a `FONT_KEY_*` / `RESOURCE_ID_*` key via `fonts_get_system_font`, distinct from a **Watchapp**'s bundled custom `.pfo` font resource.
+_Avoid_: stock font, default font, fallback font
+
+**System Font Pack**:
+An indexed binary bundle of PFO **System Font** assets supplied to the runtime across `pebble_hal_t` so **Watchapp** typography does not consume firmware `slot0` Flash.
+_Avoid_: font blob, system pbpack, font rom
